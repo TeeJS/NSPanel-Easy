@@ -19,7 +19,7 @@ Page boot
     
     Events
         Preinitialize Event
-            dim=100
+            dim=brightness_dim
             covx baud,tmp_baudrate.txt,0,0
             sys_baudrate.txt="Baud rate: "
             sys_baudrate.txt+=tmp_baudrate.txt
@@ -60,7 +60,7 @@ Variable (string) version
     Attributes
         ID            : 5
         Scope         : local
-        Text          : 20.0
+        Text          : 22.5
         Max. Text Size: 5
     
 Variable (int32) log_len
@@ -430,276 +430,6 @@ Text log_title
         Horizontal Spacing      : 0
         Vertical Spacing        : 0
     
-Text chip_relay1
-    Attributes
-        ID                      : 27
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 15
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip_relay2
-    Attributes
-        ID                      : 28
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 44
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip_climate
-    Attributes
-        ID                      : 29
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 73
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip01
-    Attributes
-        ID                      : 30
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 102
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip02
-    Attributes
-        ID                      : 31
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 131
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip03
-    Attributes
-        ID                      : 32
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 160
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip04
-    Attributes
-        ID                      : 33
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 189
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip05
-    Attributes
-        ID                      : 34
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 218
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip06
-    Attributes
-        ID                      : 35
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 247
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
-Text chip07
-    Attributes
-        ID                      : 36
-        Scope                   : local
-        Dragging                : 0
-        Send Component ID       : on press and release
-        Opacity                 : 127
-        x coordinate            : 276
-        y coordinate            : 2
-        Width                   : 30
-        Height                  : 30
-        Effect                  : load
-        Effect Priority         : 0
-        Effect Time             : 300
-        Fill                    : crop image
-        Associated Keyboard     : none
-        Font ID                 : 7
-        Cropped Back. Picture ID: 32
-        Horizontal Alignment    : center
-        Vertical Alignment      : center
-        Input Type              : character
-        Text                    : 
-        Max. Text Size          : 3
-        Word wrap               : disabled
-        Horizontal Spacing      : 0
-        Vertical Spacing        : 0
-    
 Dual-state Button bt_reboot
     Attributes
         ID                        : 20
@@ -817,4 +547,24 @@ Timer tm_esphome
             prints va0.txt,0
             printh 00
             printh FF FF FF
+        
+Timer tm_display_ack
+    Attributes
+        ID         : 27
+        Scope      : local
+        Period (ms): 1000
+        Enabled    : yes
+    
+    Events
+        Timer Event
+            if(display_ack>0)
+            {
+                tm_display_ack.en=0
+            }else
+            {
+                // Send aknowledge flag to ESPHome
+                printh 93
+                prints "display_ack",0
+                printh 00 01 FF FF FF
+            }
         

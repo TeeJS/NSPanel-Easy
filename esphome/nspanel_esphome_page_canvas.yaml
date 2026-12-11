@@ -11,21 +11,6 @@ substitutions:
   TAG_PAGE_CANVAS: nspanel.page.canvas
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PAGE_CANVAS
-
-script:
-  - id: !extend page_change
-    then:
-      - lambda: |-
-          if (new_page_id == get_page_id("canvas")) page_canvas->execute();
-
-  - id: page_canvas
-    mode: single
-    then:
-
-  - id: !extend stop_page_constructors
-    then:
-      - lambda: page_canvas->stop();
+  build_flags:
+    - -D NSPANEL_EASY_PAGE_CANVAS
 ...

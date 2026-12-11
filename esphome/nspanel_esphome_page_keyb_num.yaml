@@ -10,9 +10,8 @@ substitutions:
   TAG_PAGE_KEYB_NUM: nspanel.page.keyb_num
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PAGE_KEYB_NUM
+  build_flags:
+    - -D NSPANEL_EASY_PAGE_KEYB_NUM
 
 script:
   - id: !extend event_from_display
@@ -43,18 +42,8 @@ script:
             ESP_LOGV("${TAG_PAGE_KEYB_NUM}", "Navigating to: %s",
                       base_domain.empty() ? "home" : base_domain.c_str());
 
-            goto_page->execute(base_domain.empty() ? get_page_id("home") : get_page_id(base_domain.c_str()));
+            goto_page->execute(base_domain.empty() ? home_page_id : get_page_id(base_domain.c_str()));
           }  // endif params[0] == "keyb_num"
-
-  - id: !extend page_change
-    then:
-      - lambda: |-
-          if (new_page_id == get_page_id("keyb_num"))
-            page_keyb_num->execute();
-
-  - id: page_keyb_num
-    mode: single
-    then:  # There's nothing here so far
 
   - id: !extend reset_globals
     then:
@@ -62,8 +51,4 @@ script:
           if (new_page_id == get_page_id("keyb_num")) {
             display_entity_keep = true;
           }
-
-  - id: !extend stop_page_constructors
-    then:
-      - lambda: page_keyb_num->stop();
 ...

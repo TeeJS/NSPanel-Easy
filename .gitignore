@@ -2,7 +2,6 @@
 .DS_Store
 **/.DS_Store
 
-Nextion2Text.*
 SyncAll.cmd
 SyncNextion2TXT.cmd
 *.cmd
@@ -15,5 +14,13 @@ SyncNextion2TXT.cmd
 /dev
 .esphome
 /components/nspanel_easy/__pycache__
+__pycache__/
+*.pyc
 
 local
+
+# Pinned nxwright venv installed by the HMI scripts (nxwright_env.sh)
+/hmi/dev/.cache
+
+# Documentation site build output (zensical build)
+/site

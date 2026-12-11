@@ -9,17 +9,15 @@ Table of contents:
 - [Examples](#examples)
   - [API encryption](#api-encryption)
   - [Custom OTA password](#custom-ota-password)
-  - [Web server credentials](#web-server-credentials)
-  - [Reboot when API fails](#reboot-when-api-fails)
-  - [Manual IP](#manual-ip)
-  - [Hidden Wi-Fi](#hidden-wi-fi)
-  - [Connect to multiple networks](#connect-to-multiple-networks)
+  - [OTA encryption](#ota-encryption)
+  - [Web server](#web-server)
   - [SNTP (time) server](#sntp-time-server)
   - [Sensor for display awake vs sleeping](#sensor-for-display-awake-vs-sleeping)
   - [Deep sleep](#deep-sleep)
   - [Enforce time zone](#enforce-time-zone)
   - [Compiling ESPHome on lower powered machines](#compiling-esphome-on-lower-powered-machines)
   - [Sleep & Wake-up buttons](#sleep--wake-up-buttons)
+  - [Wake-up with hardware buttons](#wake-up-with-hardware-buttons)
   - [Set display as a light](#set-display-as-a-light) - DEPRECATED
   - [Current brightness sensor](#current-brightness-sensor)
   - [Scheduled actions](#scheduled-actions)
@@ -28,13 +26,15 @@ Table of contents:
   - [Frameworks](#frameworks)
     - [Framework `esp-idf` (RECOMMENDED)](#framework-esp-idf-recommended)
     - [Framework `arduino` (DEPRECATED)](#framework-arduino-deprecated)
+  - [Updating the partition table over the air](#updating-the-partition-table-over-the-air)
   - [Logger via UART](#logger-via-uart)
   - [Climate custom presets](#climate-custom-presets)
   - [Push button / Momentary switch](#push-button--momentary-switch)
   - [Hardware button scripts (v4.3.30+)](#hardware-button-scripts-v4330)
+  - [Hardware button double click](#hardware-button-double-click)
   - [Expose relay fallback switch](#expose-relay-fallback-switch)
   - [Relay Interlocking](#relay-interlocking)
-  - [Remove non-essential components](#remove-non-essential-components)
+  - [Relays as a changeover switch](#relays-as-a-changeover-switch)
 
 &nbsp;
 &nbsp;
@@ -76,6 +76,7 @@ substitutions:
   wifi_password: !secret wifi_password
   ota_password: ""  # Optional: set OTA password, or use ${wifi_password} for backward compatibility (see migration guide)
   language: en      # Language code - see docs/localization.md for all supported codes
+  api_encryption_key: !secret api_encryption_key  # Encrypt the communication between ESPHome and Home Assistant
 
   # Add-on configuration (if needed)
   ## Upload TFT
@@ -86,11 +87,6 @@ substitutions:
 
 # Customization area
 ##### My customization - Start #####
-
-# Encrypt the communication between ESPHome and Home Assistant
-api:
-  encryption:
-    key: !secret api_encryption_key
 
 # More detailed log (for troubleshooting only)
 logger:
@@ -154,6 +150,7 @@ The solution is to use a serial cable to reflash your device with a lighter firm
 - Be cautious when adding memory-intensive components like `bluetooth_proxy`.
 - Compile your firmware with the option to download it before installation.
 This lets you check static memory usage without risking wireless installation issues.
+- If your configuration is close to the flash limit (e.g. with `bluetooth_proxy`), see [Reducing flash usage](#reducing-flash-usage).
 
 ## Removing Standard Settings
 
@@ -162,9 +159,6 @@ This is useful for altering standard settings or freeing up memory for additiona
 Here's how you might remove some default settings:
 
 ```yaml
-# Removes the `captive_portal` component
-captive_portal: !remove
-
 # Removes the OTA password
 ota:
   - id: !extend ota_std
@@ -178,6 +172,10 @@ ota:
 
 ## Examples
 
+> [!NOTE]
+> Network settings, such as Wi-Fi, manual IP, gateway, DNS server, and the reboot when the connection fails, are
+> described in [Network](network.md).
+
 ### API encryption
 >
 > [!IMPORTANT]
@@ -188,23 +186,31 @@ This is highly recommended when you are transfer sensitive information between y
 as when you use your panel to enter the PIN for an Alarm Control Panel.
 
 ```yaml
-# Encrypt the communication between ESPHome and Home Assistant
-api:
-  encryption:
-    key: !secret api_encryption_key
+substitutions:
+  # Encrypt the communication between ESPHome and Home Assistant
+  api_encryption_key: !secret api_encryption_key
 ```
+
+Each panel should have its own key, so use a different secret name for each panel.
+You can get a new randomly generated valid key from the [ESPHome Native API Component](https://esphome.io/components/api/#configuration-variables) page.
+
+> [!NOTE]
+> Configurations that set the key directly in an `api:` block in the customization area keep working.
 
 ### Custom OTA password
 
-By default, the OTA password is blank and if first installed with that, your panel will reject an OTA with a password set.
-In order to bypass that, follow these steps:
-
-First, you need to change the default password using this code.
+By default, the OTA password is blank.
+A panel without a password accepts the next OTA update with or without a password, so you can set your password directly:
 
 ```yaml
 substitutions:
-  ota_password: ""  # Optional: set OTA password, or use ${wifi_password} for backward compatibility (see migration guide)
+  ota_password: !secret ota_password
+```
 
+To change an existing password, the panel must receive the current password for the next update and then start using the new one.
+First, keep your current password in `ota_password` and add this code:
+
+```yaml
 # change OTA password, remove after flashing
 esphome:
   on_boot:
@@ -214,103 +220,156 @@ esphome:
             id(ota_std).set_auth_password("New password");
 ```
 
-After flashing the device, you must remove the `on_boot` code above and replace it with the code below to start using this customization.
+After flashing the device, remove the `on_boot` code above and set `ota_password` to the new password.
+
+If your configuration still has the `on_boot` code above with a blank `ota_password`, the panel expects the password set in that code, but the next OTA update sends the blank one and is rejected.
+Remove the `on_boot` code and set `ota_password` to the password used in that code.
+
+> [!NOTE]
+> Prefer the [OTA encryption](#ota-encryption) instead of a password.
+> The OTA password only authenticates the uploader, while the encryption also protects the firmware image in transit.
+> When `ota_encryption` is enabled, `ota_password` is used only for the migration, and the `on_boot` code above cannot be used.
+
+### OTA encryption
+
+The OTA update can be encrypted with the same key used by the [API encryption](#api-encryption).
+This keeps the firmware image confidential in transit, which includes your Wi-Fi password and API key, and also authenticates the uploader, so no OTA password is needed.
+It requires the [API encryption](#api-encryption).
+
+> [!IMPORTANT]
+> Once a panel runs firmware with OTA encryption required, it refuses OTA updates without the API encryption key.
+> If the key is lost, the panel can only be recovered with a serial flash.
+> The encryption applies to the ESPHome OTA (`ota_std`) only, not to the HTTP OTA used by the prebuilt firmware to download its updates.
+
+Enable it with the `ota_encryption` substitution:
 
 ```yaml
 substitutions:
-  ota_password: !secret ota_password
+  api_encryption_key: !secret api_encryption_key
+  ota_encryption: true
 ```
 
-### Web server credentials
+How to get there depends on how your panel is updated today:
 
-By default, the web server credentials are defined by this project (advanced only) using `admin` as `username` and your `Wi-Fi password` as `password`, but you can replace it using this customization:
+- **New panel, flashed by serial:** add the code above before the first flash.
+- **Panel with a blank `ota_password`:** the panel must already run a firmware that offers the encryption.
+  Check the device log for `Encryption: offered, plaintext accepted`.
+  If it is not there, add the API encryption if needed and install once with `ota_encryption: false`, then add `ota_encryption: true` and install again.
+- **Panel with an OTA password:** add `ota_encryption: true` and keep your current `ota_password` for one install.
+  The password is used only to send this update to the running firmware, and is not built into the new one.
+  After that install, set `ota_password` back to blank (or remove it): ESPHome warns about it on every upload until then.
+  If your configuration sets the password directly in `ota_std` (`- id: !extend ota_std` with `password:`), move it to `ota_password` for this install and remove that override,
+  otherwise ESPHome rejects the password next to the required encryption.
+
+After the migration, the device log should show `Encryption: required`.
+For more details, see ESPHome's [Enabling Encryption on an Existing Device](https://esphome.io/components/ota/esphome/#enabling-encryption-on-an-existing-device) guide.
+
+> [!NOTE]
+> Previous versions of this guide enabled the OTA encryption by extending `ota_std` with `password: !remove` and `encryption:`.
+> That configuration keeps working, but you can replace it with `ota_encryption: true`.
+
+### Web server
+
+The web server is not included by default. To add it, protected with your own credentials:
 
 ```yaml
-# Custom web server credentials
+# Add the web server with custom credentials
 web_server:
   auth:
     username: !secret web_server_username
     password: !secret web_server_password
 ```
 
-### Reboot when API fails
+The web server uses a significant amount of memory, so check the [memory usage](#memory-management) after adding it.
 
-Reboot your panel if it loses its connection to Home Assistant for more than a certain time (15 minutes in this example).
+### Feedback when Home Assistant is unavailable
 
-Sometimes the low-level ESP functions could report that the ESP is connected to the network,
-when in fact it is not and only a full reboot fixes it.
+While Home Assistant is disconnected, the panel does not open pages that need it:
 
-To support long times without Wi-Fi, this is disabled by default in this project, but you can set a reasonable interval to restart, based on your network reliability.
+- On the home page, the Wi-Fi icon blinks to point at the cause.
+- On any other page that needs Home Assistant, the panel returns to the home page.
+- When waking up, the panel opens the home page if the selected **Wake-up page** needs Home Assistant.
 
-```yaml
-# Reboot if HA is not connected for 15 minutes
-api:
-  reboot_timeout: 15min
-```
+The pages that work without Home Assistant are the home page, settings, QR code, and the climate page when it shows the embedded thermostat.
 
-### Manual IP
+After a restart without Home Assistant, the panel waits about a minute for it and then completes its boot on its own, with the settings it has stored.
+Once Home Assistant is connected, it asks the Blueprint for its settings again, within about 90 seconds.
 
-Set IP address manually.
-
-> [!IMPORTANT]
-> At least one DNS server is required to enable TFT transfer directly from GitHub, otherwise use `nextion_update_url`.
+You can also play a tone when this happens. It is disabled by default:
 
 ```yaml
-# Set IP address manually
-wifi:
-  networks:
-    - id: !extend wifi_default
-      manual_ip:
-        static_ip: 192.168.0.123
-        gateway: 192.168.0.1
-        subnet: 255.255.255.0
-        dns1: 1.1.1.1  # At least one DNS server is required to enable TFT transfer directly from GitHub, otherwise use `nextion_update_url`.
-        dns2: 8.8.8.8
+substitutions:
+  # Play a tone when something requiring Home Assistant is used while it is disconnected
+  page_unavailable_sound: true
+  # Optional: replace the default tone (RTTTL)
+  tone_page_unavailable: "unavailable:d=16,o=5,b=160:a5,e5"
 ```
 
-### Hidden Wi-Fi
+#### Showing a status in a home page value
 
-Connect to a hidden Wi-Fi network.
+A customization can use one of the home page values to show a status while Home Assistant is disconnected,
+and give the value back when it returns. This example uses the fourth value (`value04`):
 
 ```yaml
-# Connect to a hidden Wi-Fi network.
-wifi:
-  networks:
-    - id: !extend wifi_default
-      hidden: true
-  fast_connect: true
+script:
+  # Runs when Home Assistant connects or disconnects, and on every watchdog round
+  - id: !extend update_flag_api_ready
+    then:
+      - lambda: |-
+          static bool status_shown = false;
+          const bool connected = api_server->is_connected_with_state_subscription();
+          if (!connected and !status_shown) {
+            status_shown = true;
+            disp1->set_component_text("home.value04_icon", Icons::MDI_HOME_ALERT);
+            disp1->set_component_text("home.value04", "Offline");
+            // Shown on the home page now, or when it opens
+            home_vis_set("value04", true);
+            if (is_home_page()) {
+              disp1->set_component_visibility("value04", true);
+              disp1->set_component_visibility("value04_icon", true);
+            }  // if (is_home_page())
+          } else if (connected and status_shown) {
+            status_shown = false;
+            // Draws the value again from its entity; a value with no entity selected is hidden again
+            if (!home_value_redraw(3)) {  // 0 is value01, 3 is value04
+              home_vis_set("value04", false);
+              if (is_home_page()) {
+                disp1->set_component_visibility("value04", false);
+                disp1->set_component_visibility("value04_icon", false);
+              }  // if (is_home_page())
+            }  // if (!home_value_redraw(3))
+          }  // if (connected)
 ```
 
-### Connect to multiple networks
-
-NSPanel will attempt to connect to the one with the highest signal strength or, if you set a priority, it will try to connect to the highest priority.
-After failing it will connect to the second network.
-
-```yaml
-# Set dual network
-wifi:
-  networks:
-    - id: !extend wifi_default
-      priority: 10
-    - ssid: !secret wifi_ssid_backup
-      password: !secret wifi_password_backup
-      priority: 0
-```
+When the value has an entity selected in the Blueprint, `home_value_redraw()` brings back its text, icon and colours
+from what the panel last received, without waiting for Home Assistant to send them again.
 
 ### SNTP (time) server
 
-ESPHome takes its time from Home Assistant, however you can configure it to use a Network Time Server instead.
+By default, the panel takes its time from Home Assistant.
+Until it has a time, for example after a power loss while Home Assistant is unavailable, the panel shows `--:--` instead of the time, and no date.
+You can add Network Time (SNTP) servers as a second time source with the `sntp_servers` substitution (up to 3, separated by `;`).
+
+Network Time servers only need Wi-Fi, so after a power loss, when the panel has no time, they bring it back without waiting for Home Assistant:
+
+- The clock is shown as soon as the panel is on the network, also while Home Assistant is still starting or unavailable.
+- Time-based customizations, such as scheduled relays with `on_time`, work without Home Assistant.
+
+Until Home Assistant connects, this time is shown in the timezone detected when the firmware was built.
+If that differs from your timezone (for example, when the firmware is built on another computer), set it as described in [Enforce time zone](#enforce-time-zone).
 
 ```yaml
-# Use my own local network time server
-time:
-  - id: !extend time_provider
-    platform: sntp
-    servers:
-      - !secret mysntpserver
-      - europe.pool.ntp.org
-      - 0.pool.ntp.org
+substitutions:
+  # Router as Network Time server, with public NTP Pool servers as fallback
+  sntp_servers: "192.168.0.1;0.pool.ntp.org;1.pool.ntp.org"
 ```
+
+Prefer a Network Time server in your network, as many routers provide one, so the time requests stay local.
+Public servers, such as the [NTP Pool](https://www.ntppool.org/), are on the internet: see [Network](network.md#internet-access) for what is exchanged and the firewall rules.
+
+> [!IMPORTANT]
+> If you previously changed `time_provider` to `platform: sntp`, that customization keeps working, but the panel no longer takes its time from Home Assistant.
+> Prefer removing it and setting `sntp_servers` instead. Do not use both, as ESPHome supports only one SNTP time source and the build fails.
 
 ### Sensor for display awake vs sleeping
 
@@ -428,6 +487,40 @@ button:
             reset_timer: true
 ```
 
+### Wake-up with hardware buttons
+
+By default, pressing a hardware button while the display is sleeping only sends the button event to Home Assistant,
+and the display remains on the screensaver. To also wake the display, add the following substitution:
+
+```yaml
+substitutions:
+  wakeup_with_button_press: true  # Wake the display when a hardware button is pressed
+```
+
+When enabled, a short or long click on either hardware button while the display is sleeping wakes it on the page
+selected in "Wake-up page" and resets the sleep, dimming and page timers, as a touch on the screen would.
+The button event is still sent to Home Assistant as usual.
+
+This runs locally on the panel, so it neither requires the `wake_up` API action nor a Home Assistant automation.
+
+To wake the display at "Display Brightness Dimdown" instead of the regular "Display Brightness", also add:
+
+```yaml
+substitutions:
+  wakeup_with_button_press: true         # Wake the display when a hardware button is pressed
+  wakeup_with_button_press_dimmed: true  # ... at the dimmed brightness
+```
+
+With `wakeup_with_button_press_dimmed` enabled, the display is held at the dimmed brightness after a hardware button
+wake-up, including on page changes. Further hardware button presses on a dimmed display only reset the timers, without
+raising the brightness. A touch on the screen restores the regular brightness, and the hold is released when the display
+goes back to sleep.
+
+Without this option, the regular "Display Brightness" only returns on an action of yours: a touch on the screen, a hardware button,
+a wake-up asked by a sensor or through the `wake_up` action, or a page opened by Home Assistant (such as a notification).
+What the panel does on its own keeps a dimmed display at "Display Brightness Dimdown":
+the return to the home page after the page timeout, and the wake-up page shown after a restart, also after a power outage in the middle of the night.
+
 ### Set display as a light
 
 > [!NOTE]
@@ -524,6 +617,25 @@ time:
               target_temperature: 18°C
 ```
 
+### Reducing flash usage
+
+Configurations with memory-intensive add-ons, such as the [Bluetooth Proxy](addon_bluetooth_proxy.md), can get close to the flash limit.
+Setting the ESP32 assertion level to `SILENT` saves about 55 kB of flash:
+
+```yaml
+esp32:
+  framework:
+    advanced:
+      # Failed assertions still abort and reboot the panel, but without the file/line/expression strings
+      assertion_level: SILENT
+```
+
+> [!NOTE]
+> A failed assertion still reboots the panel, but the crash log no longer shows the `assert failed:` line with the file, line and expression that failed.
+> This makes crashes harder to troubleshoot, so when reporting a crash, remove this setting first if you can reproduce it.
+>
+> Do not use `assertion_level: DISABLE`, as it lets the firmware continue running after a failed assertion.
+
 ### Frameworks
 <!-- markdownlint-disable MD028 -->
 > [!WARNING]
@@ -532,7 +644,8 @@ time:
 
 > [!IMPORTANT]
 > When switching between frameworks, make sure to update the device with a serial cable as the partition table is different between the two frameworks
-> as [OTA Update Component](https://esphome.io/components/ota) updates will not change the partition table.
+> as [OTA Update Component](https://esphome.io/components/ota) updates will not change the partition table,
+> unless it is updated separately (see [Updating the partition table over the air](#updating-the-partition-table-over-the-air)).
 > While it will appear to work, the device will boot the old framework after a reset.
 <!-- markdownlint-enable MD028 -->
 
@@ -574,6 +687,93 @@ esp32:
   framework:
     type: arduino
 ```
+
+### Updating the partition table over the air
+
+Panels first installed with much older firmware, or with other firmware such as Tasmota, can have
+an old partition table with a small NVS partition (20 KB instead of 448 KB).
+A regular update over the air never changes the partition table, but since ESPHome 2026.5
+it can be updated over the air in a separate step, without opening the panel.
+
+<!-- markdownlint-disable MD028 -->
+> [!CAUTION]
+> Keep the panel powered for the whole update (usually under 15 seconds).
+> If the power is cut or the panel restarts while the table is written, the panel can only be recovered over USB.
+
+> [!IMPORTANT]
+> The NVS partition moves, so **everything stored on the panel is erased**: the temperature calibration,
+> the settings changed from Home Assistant (such as brightness and timeouts), and the last state of the relays.
+> Take note of your settings first. The Blueprint sends the entities and pages again after the restart.
+> The Wi-Fi credentials come from your YAML and are not affected, unless you customized the panel
+> to set them through a fallback hotspot.
+<!-- markdownlint-enable MD028 -->
+
+1. Allow the partition update in your panel's YAML, then install that firmware as usual:
+
+   ```yaml
+   ota:
+     - id: !extend ota_std
+       allow_partition_access: true
+   ```
+
+2. Upload the partition table from the ESPHome command line, with the same YAML
+   (the table comes from the last compilation, so compile first):
+
+   ```bash
+   esphome compile your-panel.yaml
+   esphome upload --partition-table your-panel.yaml
+   ```
+
+   The panel checks the new table before writing anything. When it is not compatible with the firmware
+   that is running, it refuses it and logs why, and nothing in the flash is changed.
+   After the update, the panel restarts with the new table.
+
+3. Remove `allow_partition_access` from the YAML and install the firmware again.
+   This also writes the firmware to the second app partition.
+
+For more details, see [Partition Table Update](https://esphome.io/components/ota/esphome/) in the ESPHome documentation.
+
+#### Running the commands with the ESPHome add-on in Home Assistant
+
+The ESPHome Device Builder has no button for these commands, but they can be run inside the add-on.
+With a terminal app that can reach the add-on's container, such as **Advanced SSH & Web Terminal**
+(with its protection mode disabled), open a shell in the ESPHome container, in the folder with your YAML files:
+
+```bash
+docker exec -it -w /config/esphome $(docker ps -q -f name=esphome) bash
+```
+
+Then run the commands from step 2 there.
+
+#### Updating the bootloader (optional)
+
+With `allow_partition_access` still enabled, the bootloader can be updated the same way, after the partition table:
+
+```bash
+esphome upload --bootloader your-panel.yaml
+```
+
+It is not needed for the partition table, but a current bootloader allows
+`sram1_as_iram`, which gives 40 KB more IRAM for heavy customizations:
+
+<!-- markdownlint-disable MD028 -->
+```yaml
+esp32:
+  framework:
+    advanced:
+      sram1_as_iram: true
+```
+
+> [!CAUTION]
+> If the power is cut while the bootloader is written, the panel does not start anymore
+> and can only be recovered over USB.
+
+> [!WARNING]
+> Enable `sram1_as_iram` only on panels with a bootloader from ESP-IDF 5.1 or later
+> (ESPHome logs `Bootloader supports SRAM1 as IRAM` at boot when it is).
+> With an older bootloader, the panel does not start after the update and can only be recovered over USB.
+> For this reason, it is not enabled by default.
+<!-- markdownlint-enable MD028 -->
 
 ### Logger via UART
 
@@ -639,9 +839,11 @@ The available scripts are:
 
 - `button_left_press_long` - Triggered when the left button is pressed and held
 - `button_left_press_short` - Triggered when the left button is pressed briefly
+- `button_left_press_double` - Triggered when the left button is clicked twice
 - `button_left_release` - Triggered when the left button is released
 - `button_right_press_long` - Triggered when the right button is pressed and held
 - `button_right_press_short` - Triggered when the right button is pressed briefly
+- `button_right_press_double` - Triggered when the right button is clicked twice
 - `button_right_release` - Triggered when the right button is released
 
 These scripts are particularly useful when you need custom behavior during network disconnections or want to implement local fallback functionality.
@@ -725,6 +927,60 @@ script:
 > Using these dedicated scripts instead of the `ha_button` service reduces CPU load and provides more precise control over button behavior.
 > The `api.connected` condition ensures that custom actions only execute when Home Assistant is unavailable, allowing normal operation to resume once connectivity is restored.
 
+### Hardware button double click
+
+Each hardware button can report a double click as its own event, next to the single click and the hold:
+
+| Pattern | `command` of the `button_click` event | When it is sent |
+| --- | --- | --- |
+| Single click | `short_click` | one press, released before another press starts |
+| Double click | `double_click` | two presses in a row |
+| Hold | `long_click` | while the button is held, at 0.8 s |
+
+The Blueprint exposes one action per pattern and button ("custom action", "double click action" and "custom hold action"),
+so nothing has to be coded for this. On the panel, `button_left_press_double` and `button_right_press_double` run for the
+double click, like the other button scripts.
+
+#### Enabling it
+
+The double click is opt-in, per button. Without the option, the buttons keep their current behaviour: the single click
+is dispatched at release, without any additional delay.
+
+```yaml
+substitutions:
+  hw_button_left_double_click: true  # Double click on the left button
+```
+
+`hw_button_right_double_click: true` does the same for the right button. Both can be set together.
+
+**The cost of the option:** with it enabled, every single click on that button is delayed by `multi_click_gap`
+(0.35 s by default), because the panel waits for a possible second press. The local relay toggle
+(`button_left_press_short`, `button_right_press_short`) and the screensaver wake-up move by the same amount.
+A click followed quickly by a hold is reported as a hold only, so the first click is lost in that case.
+
+#### Timing
+
+A press counts as one click while it lasts up to `multi_click_press`, and a second press has to follow within
+`multi_click_gap` to make it a double click. Both are substitutions when the default timing doesn't suit you:
+
+```yaml
+substitutions:
+  multi_click_press: 500ms  # Longest press still counted as a click
+  multi_click_gap: 300ms    # Time allowed between the two presses
+```
+
+Both patterns end with the same `multi_click_gap` window, and that is what keeps a double click from also being
+reported as a single click.
+
+`multi_click_press` has to stay below the 0.8 s hold threshold. The hold pattern is evaluated first, so a longer
+value would report every press in that range as a hold instead of a click.
+
+A press that lasts longer than `multi_click_press` but is released before the hold threshold is still reported as a
+single click, so no press is lost.
+
+Two presses in a row where one of them is released between `multi_click_press` and the hold threshold, in either
+order, are reported as two single clicks, which is what the panel does without the option as well.
+
 ### Expose Relay Fallback Switch
 
 You can configure a local fallback relay to integrate with Home Assistant.
@@ -797,17 +1053,55 @@ switch:
     interlock_wait_time: 500ms  # Please adjust this accordingly
 ```
 
-### Remove non-essential components
+### Relays as a changeover switch
 
-This can be useful to free-up memory, so other custom components could be used instead.
+This turns the two relays into a single changeover (SPDT) switch, as used in lighting circuits controlled from two places,
+known as "two-way" switching in the UK, "3-way" in North America and Brazil, and "staircase" switching in some other countries.
+With this, the panel can replace the switch wired to the supply line, and the light can still be switched at both ends without Wi-Fi or Home Assistant,
+as discussed in [#862](https://github.com/edwardtfn/NSPanel-Easy/issues/862).
+
+The relays are always kept in opposite states: when one relay turns on, the other turns off, and the other way around.
+This works with any change of the relays, from the hardware buttons, the display, Home Assistant or automations.
+As a result, only one hardware button needs to be assigned to a relay, and the other button is free for other uses.
 
 ```yaml
-# Removes captive portal - Pre-built and advanced only
-captive_portal: !remove
+switch:
+  # Changeover switch: relay 2 is always in the opposite state of relay 1
+  - id: !extend relay_1
+    on_state:
+      then:
+        - lambda: |-
+            relay_2->control(not x);
+            global_preferences->sync();  // Store the relay states now, instead of waiting for the next flash write
 
-# Removes embedded web server - Advanced only
-web_server: !remove
+  # Changeover switch: relay 1 is always in the opposite state of relay 2
+  - id: !extend relay_2
+    on_state:
+      then:
+        - lambda: |-
+            relay_1->control(not x);
+            global_preferences->sync();  // Store the relay states now, instead of waiting for the next flash write
 ```
+
+Notes:
+
+- For the hardware buttons to work without Home Assistant, set the relays to local control in the Blueprint,
+  or to fallback mode if Home Assistant should handle them while it is connected.
+- The relay states are restored after a restart or a power loss. If both relays are in the same state, for example after flashing this customization,
+  the next change of either relay brings them back to opposite states.
+- `global_preferences->sync()` writes the relay states to flash as soon as they change, instead of at the regular interval (60 seconds by default),
+  so the last state is restored even after a power loss right after a change.
+  Each change of the relays writes to flash once, which is negligible for a light switch used a few times a day,
+  but this is not recommended for relays switched many times per minute, as it wears the flash memory.
+- Both relays may be in the same state for a fraction of a second while switching. This is harmless in a lighting circuit.
+
+> [!WARNING]
+> This changes how the relays behave, but not how they are wired.
+> Please make sure the wiring is right for your installation, and have it done by a qualified electrician where required.
+>
+> Do not use this with the [cover add-on](addon_cover.md) or any other use of the relays that needs both of them off at the same time:
+> the cover add-on stops the motor by turning both relays off, and with this customization, turning one relay off turns the other one on,
+> so the motor could keep running.
 
 ### Restart with 15s button press
 

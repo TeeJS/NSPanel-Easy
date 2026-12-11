@@ -26,7 +26,7 @@ api:
             ESP_LOGV("${TAG_API}", "  group_id: %s", group_id.c_str());
             ESP_LOGV("${TAG_API}", "  value1: %s", value1.c_str());
             ESP_LOGV("${TAG_API}", "  value2: %s", value2.c_str());
-            ESP_LOGV("${TAG_API}", "  direction: %i", direction);
+            ESP_LOGV("${TAG_API}", "  direction: %" PRId32, direction);
             ESP_LOGV("${TAG_API}", "  constructor: %s", YESNO(constructor));
             if (group_id.empty()) {
               ESP_LOGW("${TAG_API}", "`group_id` is empty");
@@ -72,9 +72,8 @@ display:
             }
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PAGE_UTILITIES
+  build_flags:
+    - -D NSPANEL_EASY_PAGE_UTILITIES
 
 script:
   - id: !extend action_icon
@@ -82,7 +81,6 @@ script:
       - lambda: |-
           if (component_id != "bt_utilities") return;
           page_utilities_enabled = visible;
-          disp1->send_command_printf("vis_bt_utilities=%" PRIu8, visible ? 1 : 0);
           if (current_page_id == get_page_id("home"))
             disp1->set_component_visibility("bt_utilities", visible);
           ESP_LOGV("${TAG_PAGE_UTILITIES}", "page_utilities_enabled: %s", TRUEFALSE(page_utilities_enabled));

@@ -44,7 +44,8 @@ For troubleshooting, refer to the following sections:
 ### If using manual IP, make sure you have a DNS server configured
 
 At least one DNS server is required to enable TFT transfer directly from GitHub; otherwise use `nextion_update_url`.
-If you are setting up a manual IP as a customization, please remember to add a valid DNS server for your panel.
+If you are setting up a manual IP as a customization, please remember to add a valid DNS server for your panel,
+as described in [Network](network.md#dns-server).
 
 ### Using the `nspanel_blank.tft` File to Assist
 
@@ -77,24 +78,28 @@ Observe any changes in the display or logs indicators to ensure the device is re
 
 ### Using a Local Source (Home Assistant)
 
-- **Issue**: Problems with downloading the TFT from GitHub.
-- **Solution**: Host the TFT file on your Home Assistant and change the `nextion_update_url` accordingly.
-- **Step-by-Step Guide**: Here's how you can change your `nextion_update_url`:
-    1. Locate your panel's ESPHome configuration file.
-    2. Find the line with `nextion_update_url`.
-    3. Replace the URL with the local address where your TFT file is hosted.
+- **Issue**: Problems with downloading the TFT from GitHub, for example when your panels cannot reach `raw.githubusercontent.com`.
+- **Solution**: Host the TFT files on your Home Assistant and point `nextion_update_base_url` to them.
+This keeps the automatic selection of the TFT file based on the **Display model**.
+- **Step-by-Step Guide**: See [Using a local base URL with automatic model selection](addon_upload_tft.md#example-using-a-local-base-url-with-automatic-model-selection).
+- **Additional Guidance**: Prefer `nextion_update_base_url` over `nextion_update_url`.
+`nextion_update_url` uses the URL as-is and ignores the **Display model**, so a wrong file (for example, the US portrait TFT on an EU panel) results in a rotated display.
+Use it only for custom TFT files.
+When it is set, it takes priority over `nextion_update_base_url`, so remove it when switching to `nextion_update_base_url`.
 
 ### HTTP Instead of HTTPS
 
 - **Issue**: HTTPS connections may be problematic with ESP, especially when using `arduino` as framework.
-- **Solution**: Use HTTP for hosting the TFT file and updating the `nextion_update_url`.
+- **Solution**: Use HTTP for hosting the TFT file and in the `nextion_update_base_url` (or `nextion_update_url`).
 - **Why HTTP?**: HTTP can be more stable for these connections.
 To switch, simply replace 'https' with 'http' in your URLs and make sure your http server supports non-secure connections.
 
 ### Remove Customizations
 
-- **Issue**: Customizations like `bluetooth_proxy` and `ble_tracker` may interfere with the upload.
+- **Issue**: Memory-intensive customizations may leave too little free memory for the upload.
 - **Solution**: Temporarily remove any customizations to free up memory.
+Bluetooth (e.g. the [Bluetooth Proxy add-on](addon_bluetooth_proxy.md)) does not need to be removed,
+as the TFT upload add-on stops the Bluetooth stack and releases its memory before the upload starts.
 - **How to Remove Customizations**: Identify any additional features you've added and remove them from your configuration file.
 Pay special attention to memory-intensive customizations.
 
@@ -102,7 +107,23 @@ Pay special attention to memory-intensive customizations.
 
 - **Issue**: DNS may cause connection problems.
 - **Solution**: Use the IP address of your Home Assistant directly.
-- **Example**: Replace `http://homeassistant.local:8123/local/nspanel_blank.tft` with `http://192.168.0.100:8123/local/nspanel_blank.tft`.
+- **Example**: In `nextion_update_base_url`, replace `http://homeassistant.local:8123/local/nspanel-easy` with `http://192.168.0.100:8123/local/nspanel-easy`.
+
+### Increase the Upload Timeouts
+
+- **Issue**: The upload starts normally but aborts partway, often on slow or congested networks, or when the file is served by a busy Home Assistant instance.
+The ESPHome logs show the HTTP request timing out or the upload watchdog aborting the transfer.
+- **Solution**: Raise `tft_upload_http_timeout` and `tft_upload_watchdog_timeout` in your panel's YAML.
+The defaults are `10s` and `15s`, which are enough for a healthy local network.
+
+```yaml
+substitutions:
+  tft_upload_http_timeout: 30s
+  tft_upload_watchdog_timeout: 45s
+```
+
+- **Additional Guidance**: Keep the watchdog timeout above the HTTP timeout, otherwise the watchdog aborts the transfer before a slow request has a chance to complete.
+These settings require the [Upload TFT add-on](addon_upload_tft.md) and have no effect without it.
 
 ### Check the File Size by Downloading to Your Computer
 
@@ -173,8 +194,9 @@ esp32:
 - **Solution**: Try another http server installed in your computer.
 There are many options available for free to run under your local Windows, macOS, or Linux machine.
 - **Examples**: Just to name some:
+
   | Solution | Website | Supported OSs | Pros | Cons |
-  |----------|---------|---------------|------|------|
+  | ---------- | --------- | --------------- | ------ | ------ |
   | NGINX | [nginx.org](https://nginx.org/en/) | Linux, Windows, macOS | High performance, efficient for static content, good for high concurrency | Configuration can be complex for beginners |
   | IIS | [Microsoft Web Platform](https://www.microsoft.com/web/downloads/platform.aspx) | Windows | Integrated with Windows, GUI for setup, good for Windows environments | Limited to Windows OS |
   | Apache | [httpd.apache.org](https://httpd.apache.org/) | Linux, Windows, macOS | Highly reliable and flexible, wide OS compatibility, extensive customization | Can be less efficient under high load than NGINX |

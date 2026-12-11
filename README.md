@@ -26,18 +26,19 @@ consider [buying me an ice cream][buymeacoffee] - it fuels the late-night coding
 ## Table of Contents
 
 1. [Project Highlights](#project-highlights)
-2. [Prerequisites](#prerequisites)
-3. [Where to Buy](#where-to-buy)
-4. [Architecture](#architecture)
-5. [Documentation & Resources](#documentation--resources)
-6. [Features](#features)
-7. [Pages Overview](#pages-overview)
-8. [Home Assistant Integration](#home-assistant-integration)
-9. [Contributing](#contributing)
-10. [Community & Support](#community--support)
-11. [Acknowledgements](#acknowledgements)
-12. [Fonts and Licensing](#fonts-and-licensing)
-13. [Donations](#donations)
+2. [Quality](#quality)
+3. [Prerequisites](#prerequisites)
+4. [Where to Buy](#where-to-buy)
+5. [Architecture](#architecture)
+6. [Documentation & Resources](#documentation--resources)
+7. [Features](#features)
+8. [Pages Overview](#pages-overview)
+9. [Home Assistant Integration](#home-assistant-integration)
+10. [Contributing](#contributing)
+11. [Community & Support](#community--support)
+12. [Acknowledgements](#acknowledgements)
+13. [Fonts and Licensing](#fonts-and-licensing)
+14. [Donations](#donations)
 
 ## Project Highlights
 
@@ -46,6 +47,31 @@ consider [buying me an ice cream][buymeacoffee] - it fuels the late-night coding
 - **Fully Local:** All control stays local - no cloud dependencies, no internet required after setup.
 - **Modular Architecture:** Include only the packages you need, keeping firmware lean and efficient.
 - **Community-Driven:** Built by the community, for the community. Your feedback and contributions shape every release.
+
+## Quality
+
+Changes go through automated checks before they reach a release, each running when the files it covers change:
+
+- **Firmware builds:** Every supported configuration (basic package and add-ons) is built against both the latest and
+  the development version of ESPHome, so upstream changes are caught before they reach users.
+- **Firmware size guard:** Each build is checked against the flash budget (warning at 85%, failure at 92% of the app
+  partition; the Customizations test build, which covers users' own additions, is reported but never fails), and pull
+  requests that build the firmware get a comment with its RAM and flash usage.
+- **Emulated boot test:** The firmware is booted in the [Espressif QEMU emulator](https://github.com/espressif/qemu),
+  checking that it starts, accepts an API connection and keeps running with no crash or restart. Advisory for now: a
+  failure does not block a merge.
+- **Blueprint checks:** YAML validation, equivalence tests comparing the Blueprint's results before and after a change,
+  a limit on distinct templates to keep the load on Home Assistant low, and a check that the firmware's icon rules match
+  the Blueprint's. Pull requests that change the Blueprint get a comment with its metrics.
+- **Display files:** The HMI and TFT files are built by CI from source.
+- **Code style and linting:** clang-format (C++), flake8 (the Python code of the ESPHome component), yamllint,
+  markdownlint with link checking, ShellCheck, and a pull request title convention.
+- **Code review:** Every pull request is reviewed by the maintainer, with automated reviews by CodeRabbit and Sourcery.
+  How AI is used in the project is described in [AI Usage](docs/ai_usage.md).
+- **Dependencies:** Dependabot keeps the GitHub Actions and CI tooling up to date.
+- **Releases:** Versioning, tags and the pre-built firmware and TFT files are produced by CI, and published releases are
+  immutable.
+- **Security:** Vulnerabilities are reported privately, as described in the [Security Policy](SECURITY.md).
 
 ## Prerequisites
 
@@ -74,8 +100,7 @@ NSPanel Easy comprises three tightly integrated components that work together:
 | **HA Blueprint** | A Home Assistant automation blueprint that orchestrates the panel's behavior and entity bindings. |
 
 > [!NOTE]
-> Each component is versioned independently and designed to be compatible across releases.
-> You do not need to update all three at once - update each at your own pace as new versions become available.
+> To update a running panel, see [Update NSPanel Easy](docs/howto.md#update-nspanel-easy).
 
 ## Documentation & Resources
 
@@ -87,6 +112,8 @@ Quick links for the most common needs:
 
 - **Getting Started:** [Installation and Setup](docs/install.md) walks you
   through flashing, TFT upload, and Blueprint import.
+- **Updating:** [Update NSPanel Easy](docs/howto.md#update-nspanel-easy)
+  covers the three steps to update a running panel.
 - **Migrating from Blackymas?** The [Migration Guide](docs/migration_from_blackymas.md)
   takes less than 10 minutes — no serial flashing required.
 - **API Reference:** [API Documentation](docs/api.md) for all custom ESPHome
@@ -281,6 +308,8 @@ We welcome contributions of all kinds - code, documentation, translations, and t
 - **Pull Requests:** Open a PR against `main`. Each PR gets its own branch for development and review.
 - **Testing:** Browse [open Pull Requests](https://github.com/edwardtfn/NSPanel-Easy/pulls) to find features that need testing and feedback.
 - **Issues:** Report bugs or request features via [GitHub Issues](https://github.com/edwardtfn/NSPanel-Easy/issues).
+- **Security:** Report vulnerabilities privately, as described in the [Security Policy](SECURITY.md). Never use public issues for them.
+- **Code of Conduct:** All community spaces, including Discord, follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **Discussions:** Join the conversation on [Discord][discord].
 
 > [!TIP]
@@ -293,6 +322,7 @@ Whether you need help, want to share your setup, or just want to follow along - 
 
 - **[GitHub Issues & Feature Requests](https://github.com/edwardtfn/NSPanel-Easy/issues)**
 - **[Discord Server][discord]**
+- **[How AI Is Used in This Project](docs/ai_usage.md)** - what is automated, how to identify AI-assisted posts, and how your data is handled
 
 ## Acknowledgements
 

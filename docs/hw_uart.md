@@ -22,7 +22,7 @@ The following keys are available to be used in your `substitutions`:
 | Key | Required | Supported values | Default | Description |
 | :- | :-: | :-: | :-: | :- |
 | `BAUD_RATE` | Optional | `921600`, `115200`, `9600`, `230400`, `57600`, `38400`, `256000`, `512000`, `250000`, `19200`, `31250`, `4800`, `2400` | `921600` | Target operating baud rate between the ESP32 and the Nextion display. The TFT firmware shipped with NSPanel Easy enforces this rate on every boot, so changing it requires reflashing the TFT after the change. See [`BAUD_RATE` behaviour](#baud_rate-behaviour). |
-| `BAUD_RATE_TIMEOUT` | Optional | ESPHome duration string | `41s` | Time the panel waits for the display to respond at `BAUD_RATE` before triggering the [boot baud rate scan](#boot-baud-rate-scan). Also applied between retries in the reboot loop when the scan finds no responsive rate. |
+| `BAUD_RATE_TIMEOUT` | Optional | ESPHome duration string | `11s` | Time the panel waits for the display to respond at `BAUD_RATE`, after boot or after power-cycling it, before triggering the [boot baud rate scan](#boot-baud-rate-scan). Also applied between retries in the reboot loop when the scan finds no responsive rate. |
 | `BAUD_RATE_DELAY_AFTER_POWER_ON` | Optional | ESPHome duration string | `2s` | Delay between powering the display on and starting the first probe inside the baud rate scan. Increase if your hardware needs longer to initialize before responding. |
 | `BAUD_RATE_PROBE_MS` | Optional | Positive integer (milliseconds) | `1500` | Per-rate probe window during the [boot baud rate scan](#boot-baud-rate-scan) and the diagnostic [Scan baud rate button](addon_upload_tft.md#include_button_scan_baud_rate-behaviour). Increase only if your hardware shows marginal UART timing on a given rate. |
 | `uart_debug` | Optional | `true`/`false` | `false` | Logs detailed UART traffic. |
@@ -45,16 +45,19 @@ realigns the two sides.
 
 ## Boot baud rate scan
 
-If the display does not respond at `BAUD_RATE` within 41 seconds of boot, the
-panel automatically scans Nextion-supported baud rates to find one where the
-display answers.
+If the display does not respond at `BAUD_RATE` within a couple of minutes of
+boot, the panel automatically scans Nextion-supported baud rates to find one
+where the display answers.
 
 ### When the scan triggers
 
-- The display does not complete its initial setup handshake within 41 seconds
-  at the configured `BAUD_RATE`.
-- Power-cycle and retry loops also re-trigger the scan if the display continues
-  to be unresponsive.
+- The display is not detected at the configured `BAUD_RATE` shortly after
+  boot (see `BAUD_RATE_TIMEOUT`).
+- A watchdog round finds the display not detected and it does not respond
+  within `BAUD_RATE_TIMEOUT` after being power-cycled. From then on, the
+  power-cycle and scan are repeated until the display answers.
+- A TFT upload starts while the display is not detected. If no rate answers,
+  the upload is aborted instead of being sent at an unknown rate.
 
 ### Scan order
 
@@ -83,7 +86,7 @@ legacy TFTs.
 
 ### Timing
 
-With the default settings (`BAUD_RATE_TIMEOUT=41s`, `BAUD_RATE_DELAY_AFTER_POWER_ON=2s`,
+With the default settings (`BAUD_RATE_TIMEOUT=11s`, `BAUD_RATE_DELAY_AFTER_POWER_ON=2s`,
 `BAUD_RATE_PROBE_MS=1500`), scan duration is roughly:
 
 - Best case (display answers at `BAUD_RATE`): ~1.5 seconds
@@ -92,20 +95,22 @@ With the default settings (`BAUD_RATE_TIMEOUT=41s`, `BAUD_RATE_DELAY_AFTER_POWER
   approximately 20 seconds for a full sweep, plus the power-cycle and post-power-on
   delays
 
-## Diagnostic entities
+## Diagnostics
 
-This package exposes one diagnostic entity in Home Assistant:
+This package exposes no entities in Home Assistant. The current operating baud rate is
+shown on the display's status page (first line, next to the TFT version).
 
-<!-- markdownlint-disable MD013 -->
-| Entity | Type | Description |
-| :- | :- | :- |
-| `Baud rate` | Sensor (text) | Current operating baud rate of the ESP UART, in `bps`. Updated on every successful baud rate change and periodically thereafter. |
-<!-- markdownlint-enable MD013 -->
+The `UART` section of the configuration dump in the device logs shows the active and the
+compiled `BAUD_RATE` and whether the panel is running in fallback mode. The dump printed
+at boot can come before the baud rate scan finishes, so it may still show the primary rate.
+Opening the device logs (e.g. in ESPHome Device Builder) prints the dump again with the
+current state, and the scan itself logs `Baud scan: found active rate ... bps` when it
+finds the display.
 
 > [!TIP]
-> If you suspect a baud rate problem, check the `Baud rate` sensor first. A
-> value other than your configured `BAUD_RATE` indicates the panel is running in fallback
-> mode and a TFT upload is required to restore the configured rate.
+> If you suspect a baud rate problem, open the device logs and check the `UART` section.
+> `Mode: FALLBACK (detected via scan)` indicates the display answered at a rate other than
+> your configured `BAUD_RATE`, and a TFT upload is required to restore the configured rate.
 
 ## Diagnostic button
 

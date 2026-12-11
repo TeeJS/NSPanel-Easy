@@ -22,9 +22,8 @@ substitutions:
   SS_MODE_CYCLE: "Cycle color"
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_ADDON_SCREENSAVER_MOTION
+  build_flags:
+    - -D NSPANEL_EASY_ADDON_SCREENSAVER_MOTION
 
 globals:
   # Current hue (0-360) for the color cycle.
@@ -57,6 +56,8 @@ select:
             // Leaving Cycle mode: restore the configured static color so the clock
             // doesn't stay stuck on the last cycled hue.
             if (x != "${SS_MODE_CYCLE}"
+                and !system_flags.tft_upload_active
+                and !system_flags.display_start_hold
                 and current_page_id == get_page_id("screensaver")
                 and id(screensaver_display_time)) {
               disp1->send_command_printf("text.pco=%u", id(screensaver_display_time_color));
@@ -83,6 +84,8 @@ interval:
   - interval: 200ms
     then:
       - lambda: |-
+          if (system_flags.tft_upload_active) return;  // Nothing is sent to the display while uploading TFT
+          if (system_flags.display_start_hold) return;  // The start screen keeps its own settings
           if (current_page_id != get_page_id("screensaver")) return;
           if (!id(screensaver_display_time)) return;
           if (id(screensaver_color_mode)->state != "${SS_MODE_CYCLE}") return;

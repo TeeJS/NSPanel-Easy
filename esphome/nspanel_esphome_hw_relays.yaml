@@ -13,9 +13,8 @@ substitutions:
   TAG_HW_RELAYS: nspanel.hw.relays
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_HW_RELAYS
+  build_flags:
+    - -D NSPANEL_EASY_HW_RELAYS
 
 globals:
   ##### Relay icons #####
@@ -46,15 +45,11 @@ script:
             if (component == "relay1_icon_color") {
               id(home_relay1_icon_color) = color;
               chip_states[CHIP_IDX_RELAY1].color = color;
-              if (is_chips_page) {
-                disp1->set_component_font_color(CHIP_NAMES[CHIP_IDX_RELAY1], color);
-              }
+              chip_render(CHIP_IDX_RELAY1);
             } else if (component == "relay2_icon_color") {
               id(home_relay2_icon_color) = color;
               chip_states[CHIP_IDX_RELAY2].color = color;
-              if (is_chips_page) {
-                disp1->set_component_font_color(CHIP_NAMES[CHIP_IDX_RELAY2], color);
-              }
+              chip_render(CHIP_IDX_RELAY2);
             }
           }
 
@@ -66,16 +61,12 @@ script:
             id(home_relay1_icon) = txt;
             strncpy(chip_states[CHIP_IDX_RELAY1].icon, txt.c_str(), sizeof(chip_states[CHIP_IDX_RELAY1].icon) - 1);
             chip_states[CHIP_IDX_RELAY1].icon[sizeof(chip_states[CHIP_IDX_RELAY1].icon) - 1] = '\0';
-            if (is_chips_page) {
-              disp1->set_component_text(CHIP_NAMES[CHIP_IDX_RELAY1], chip_states[CHIP_IDX_RELAY1].icon);
-            }
+            chip_render(CHIP_IDX_RELAY1);
           } else if (component == "relay2_icon" && id(home_relay2_icon) != txt) {
             id(home_relay2_icon) = txt;
             strncpy(chip_states[CHIP_IDX_RELAY2].icon, txt.c_str(), sizeof(chip_states[CHIP_IDX_RELAY2].icon) - 1);
             chip_states[CHIP_IDX_RELAY2].icon[sizeof(chip_states[CHIP_IDX_RELAY2].icon) - 1] = '\0';
-            if (is_chips_page) {
-              disp1->set_component_text(CHIP_NAMES[CHIP_IDX_RELAY2], chip_states[CHIP_IDX_RELAY2].icon);
-            }
+            chip_render(CHIP_IDX_RELAY2);
           }
 
   - id: !extend action_component_val
@@ -109,6 +100,11 @@ script:
           chip_states[CHIP_IDX_RELAY2].color = id(home_relay2_icon_color);
           chip_states[CHIP_IDX_RELAY2].visible = relay_2->state;
 
+          // With local control, the button bar shows the relay state. Take it from the restored relay,
+          // as the stored button state can be older when the relay state was written to flash first (#862).
+          if (id(hardware_settings).relay1_local) id(hardware_settings).button_left_state = relay_1->state;
+          if (id(hardware_settings).relay2_local) id(hardware_settings).button_right_state = relay_2->state;
+
   - id: !extend button_left_press_short
     then:
       - lambda: |-
@@ -141,12 +137,6 @@ script:
           id: refresh_relays
           relay_mask: 3
 
-  - id: !extend page_home
-    then:
-      - script.execute:
-          id: refresh_relays
-          relay_mask: 3
-
   - id: refresh_relays
     mode: single
     parameters:
@@ -160,19 +150,19 @@ script:
             ESP_LOGV("${TAG_HW_RELAYS}", "  relay1_fallback: %s", YESNO(id(hardware_settings).relay1_fallback));
             if (chip_states[CHIP_IDX_RELAY1].visible != relay_1->state) {
               chip_states[CHIP_IDX_RELAY1].visible = relay_1->state;
-              if (is_chips_page)
-                disp1->set_component_visibility(CHIP_NAMES[CHIP_IDX_RELAY1], chip_states[CHIP_IDX_RELAY1].visible);
+              chip_render(CHIP_IDX_RELAY1);
             }
           }
+          #ifndef NSPANEL_EASY_ADDON_ESPECTRE  // The ESPectre add-on repurposes the relay 2 chip
           if (relay_mask & 2) {  // Chip - Relay 2
             ESP_LOGV("${TAG_HW_RELAYS}", "  relay2_local:    %s", YESNO(id(hardware_settings).relay2_local));
             ESP_LOGV("${TAG_HW_RELAYS}", "  relay2_fallback: %s", YESNO(id(hardware_settings).relay2_fallback));
             if (chip_states[CHIP_IDX_RELAY2].visible != relay_2->state) {
               chip_states[CHIP_IDX_RELAY2].visible = relay_2->state;
-              if (is_chips_page)
-                disp1->set_component_visibility(CHIP_NAMES[CHIP_IDX_RELAY2], chip_states[CHIP_IDX_RELAY2].visible);
+              chip_render(CHIP_IDX_RELAY2);
             }
           }
+          #endif  // NSPANEL_EASY_ADDON_ESPECTRE
 
   - id: !extend stop_all
     then:
@@ -189,7 +179,7 @@ switch:
         - lambda: |-
             if (id(hardware_settings).relay1_local) id(hardware_settings).button_left_state = x;
             refresh_relays->execute(1);
-            refresh_hardware_buttons_bars->execute(1);
+            refresh_hardware_buttons_bars->execute(1, false);
 
   - id: relay_2  # Physical switch 2
     name: Relay 2
@@ -201,5 +191,5 @@ switch:
         - lambda: |-
             if (id(hardware_settings).relay2_local) id(hardware_settings).button_right_state = x;
             refresh_relays->execute(2);
-            refresh_hardware_buttons_bars->execute(2);
+            refresh_hardware_buttons_bars->execute(2, false);
 ...

@@ -27,6 +27,7 @@ packages:
   hw_uart:           !include nspanel_esphome_hw_uart.yaml
   hw_wifi:           !include nspanel_esphome_hw_wifi.yaml
   localization:      !include nspanel_esphome_localization.yaml
+  ota:               !include nspanel_esphome_ota.yaml
   page_boot:         !include nspanel_esphome_page_boot.yaml
   page_home:         !include nspanel_esphome_page_home.yaml
   page_screensaver:  !include nspanel_esphome_page_screensaver.yaml
@@ -35,9 +36,8 @@ packages:
 
 ##### ESPHOME CONFIGURATION #####
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_CORE
+  build_flags:
+    - -D NSPANEL_EASY_CORE
 
 ##### START - GLOBALS CONFIGURATION #####
 globals:
@@ -88,12 +88,24 @@ number:
       then:
         - script.execute: timer_dim
 
+nspanel_easy:
+  decimal_separator_id: mui_decimal_separator
+
 script:  # Scripts
   - id: !extend action_component_text
     then:
       - lambda: |-
-          if (page == "mem" && component == "decimal_separator" && !txt.empty())
+          if (page == "mem" && component == "decimal_separator" && !txt.empty()) {
             id(mui_decimal_separator) = txt[0];
+            // Global used by the display's format_tenths macro
+            disp1->set_component_text("home.dec_sep", id(mui_decimal_separator).c_str());
+          }  // if (page == "mem" && component == "decimal_separator" && !txt.empty())
+
+  - id: !extend boot_nextion
+    then:
+      - lambda: |-
+          // Restored decimal separator, so values are formatted correctly before Home Assistant connects
+          disp1->set_component_text("home.dec_sep", id(mui_decimal_separator).c_str());
 
   - id: !extend dump_config
     then:
@@ -166,16 +178,26 @@ script:  # Scripts
           then:
             - lambda: |-
                 if (api_server->is_connected_with_state_subscription()) wait_for_api->stop();
-                if (iteration % 5 == 1) boot_log->execute("Boot", "Waiting for API");
+                if (iteration % 5 == 1) ESP_LOGD("${TAG_BOOT}", "Boot: Waiting for API");
             - delay: 1s
 
   - id: wait_for_blueprint
     mode: single
     then:
-      - lambda: boot_log->execute("Boot", "Waiting for Blueprint");
+      - lambda: |-
+          ESP_LOGD("${TAG_BOOT}", "Boot: Waiting for Blueprint");
       - while:
           condition:
-            - lambda: return (not system_flags.blueprint_ready) and (not is_blueprint_fully_ready());
+            # The wait ends without the Blueprint when Home Assistant is not connected, or when the Blueprint
+            # does not answer in time: the boot then completes with the settings stored on the panel (#516).
+            # The time is counted from `blueprint_wait_start()`, called by the `boot` script.
+            # `is_blueprint_fully_ready()` comes first: it also updates `system_flags.blueprint_ready`, so it must
+            # run even when the settings are already complete.
+            - lambda: |-
+                return (not is_blueprint_fully_ready()) and
+                       blueprint_settings_state != BlueprintSettingsState::COMPLETE and
+                       (not blueprint_wait_expired(api_server->is_connected_with_state_subscription(),
+                                                   ${BOOT_BLUEPRINT_WAIT_TIMEOUT_MS}, ${BOOT_SETTINGS_QUIET_MS}));
           then:
             - lambda: |-
                 // Single counter for all periodic actions
@@ -200,16 +222,18 @@ script:  # Scripts
                                               YESNO(blueprint_status_flags.hw_buttons_settings));
                 }
 
-                // Re-request blueprint settings on timeout (every 30s)
-                if (counter % 30 == 0) {
-                  boot_request_blueprint_settings->execute("timeout");
-                }
+                // The settings are requested again by `blueprint_settings_timeout` when they do not complete (#664)
 
                 counter++;
             - delay: 1s
       - lambda: |-
           ESP_LOGI("${TAG_CORE}", "Receiving settings from Blueprint: %0.1f%%",
                                   blueprint_status_flags.get_completion_percentage());
-          boot_log->execute("Boot", "Blueprint is ready");
-          refresh_wifi_icon->execute();
+          if (is_blueprint_fully_ready()) {
+            ESP_LOGD("${TAG_BOOT}", "Boot: Blueprint is ready");
+          } else {
+            // The watchdog asks for the settings again once Home Assistant is connected (see `boot`)
+            ESP_LOGW("${TAG_CORE}", "Blueprint not available: using the settings stored on the panel");
+          }  // if (system_flags.blueprint_ready)
+          refresh_wifi_icon->execute(false);
 ...

@@ -18,7 +18,6 @@ substitutions:
   GPIO_PSRAM_CLK_PIN: '5'
   GPIO_PSRAM_CS_PIN: '18'
   name: ${device_name}
-  ota_password: ""
   project_tag: nspanel_easy
   TAG_BASE: nspanel.base
   ref_url: https://github.com/edwardtfn/NSPanel-Easy
@@ -43,9 +42,8 @@ esphome:
   project:
     name: edwardtfn.NSPanel-Easy
     version: ${version}
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_BASE
+  build_flags:
+    - -D NSPANEL_EASY_BASE
 
 external_components:
   - source:
@@ -79,16 +77,6 @@ nspanel_easy:  # Adds custom library for NSPanel HA Blueprint project
   on_dump_config:
     then:
       - script.execute: dump_config
-
-ota:
-  - id: ota_std
-    platform: esphome
-    password: ${ota_password}
-    on_begin:
-      then:
-        - lambda: |-
-            system_flags.ota_in_progress = true;
-            stop_all->execute();
 
 safe_mode:
   id: safe_mode_component

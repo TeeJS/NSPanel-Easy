@@ -1,6 +1,6 @@
 {
   "name": "NSPanel Easy Pre-built",
-  "version": "2026.6.2",
+  "version": "2026.12.0",
   "home_assistant_domain": "esphome",
   "new_install_prompt_erase": false,
   "builds": [
@@ -8,9 +8,9 @@
       "chipFamily": "ESP32",
       "ota": {
         "path": "nspanel_esphome_prebuilt.bin",
-        "md5": "a8b34a546d13499d196d3179a0a8ce13",
-        "summary": "NSPanel Easy Pre-built v2026.6.2",
-        "release_url": "https://github.com/edwardtfn/NSPanel-Easy/releases/tag/v2026.6.2"
+        "md5": "4dbbbbbd9423904ee9ca6d62b473bdb4",
+        "summary": "NSPanel Easy Pre-built v2026.12.0",
+        "release_url": "https://github.com/edwardtfn/NSPanel-Easy/releases/tag/v2026.12.0"
       }
     }
   ]

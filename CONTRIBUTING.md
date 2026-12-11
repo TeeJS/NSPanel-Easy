@@ -2,15 +2,18 @@
 
 Thank you for your interest in contributing to NSPanel Easy.
 This document covers everything you need to know before opening a pull request.
+All participants are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ---
 
 ## Table of Contents
 
 - [PR Title Format](#pr-title-format)
+- [Labels](#labels)
 - [Commit Messages](#commit-messages)
 - [Code Style](#code-style)
 - [Branching](#branching)
+- [AI-Assisted Contributions](#ai-assisted-contributions)
 
 ---
 
@@ -65,6 +68,47 @@ A required CI check enforces this format on every PR. The check runs on
 
 ---
 
+## Labels
+
+You do not need to label your pull request: a workflow (`.github/workflows/labeler.yml`) does it,
+and keeps the labels up to date when the title or the files change.
+
+**By type**, from the prefix of the title. These labels decide the section of the release notes
+a pull request is listed in (`.github/release.yml`):
+
+| Prefix | Label | Section of the release notes |
+| --- | --- | --- |
+| `fix:` | `Bug` | Bug Fixes |
+| `feat:` | `Enhancement` | New Features |
+| `improve:` | `Improvement` | Improvements |
+| `docs:` | `Documentation` | Documentation |
+| `ci:` | `ci` | CI & Automation |
+| `style:` | `Style` | Style & Formatting |
+| `build:` | `Build` | Build System |
+| `refactor:` | `Refactor` | Refactoring |
+| `test:` | `Test` | Tests |
+| `chore:` | `Chore` | Chores |
+
+**By area**, from the files changed (rules in `.github/labeler.yml`). A pull request gets one label
+for each area it touches:
+
+| Label | Files |
+| --- | --- |
+| `Area: Blueprint` | `nspanel_easy_blueprint.yaml` |
+| `Area: Firmware` | `esphome/`, `components/`, `nspanel_esphome*.yaml` |
+| `Area: TFT` | `hmi/src/` |
+| `Area: Documentation` | any `*.md`, `docs/`, `mkdocs.yml` |
+| `Area: CI` | `.github/`, `.rules/`, `hmi/dev/scripts/` |
+| `Area: Tests` | `.test/` |
+
+The two sets are separate on purpose: a feature that also updates the documentation is labelled
+`Enhancement` and `Area: Documentation`, not `Documentation`.
+
+The workflow cannot label a pull request from a fork, as its token is read-only there.
+A maintainer adds those labels by hand.
+
+---
+
 ## Commit Messages
 
 Individual commit messages within a PR follow the same prefix convention and
@@ -88,6 +132,13 @@ but doing so before pushing will save you a round trip.
 
 ## Branching
 
-Work on a feature branch and open a PR targeting `main`. There is no separate
-`dev` branch in the current workflow. Keep branches short-lived and scoped to
-a single logical change.
+Work on a feature branch and open a PR targeting `dev`.
+Keep branches short-lived and scoped to a single logical change.
+
+---
+
+## AI-Assisted Contributions
+
+AI-assisted contributions are welcome. You are expected to understand, test, and stand behind the code you submit.
+
+For how AI is used by the maintainer in this project, see [How AI Is Used in This Project](docs/ai_usage.md).

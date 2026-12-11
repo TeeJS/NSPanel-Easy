@@ -32,11 +32,6 @@ api:
         - lambda: ESP_LOGE("prebuilt.api.action.firmware_update", "Firmware update failed!");
 
 button:
-  - name: Factory reset
-    platform: factory_reset
-    disabled_by_default: true
-    internal: false
-
   - id: bt_firmware_update
     name: Firmware update
     platform: template
@@ -54,6 +49,13 @@ dashboard_import:
   package_import_url: github://edwardtfn/NSPanel-Easy/prebuilt/nspanel_esphome_prebuilt.yaml@main
   import_full_config: false
 
+esp32:
+  framework:
+    advanced:
+      # Failed assertions still abort and reboot the panel, but without the file/line/expression strings
+      # Reduces flash usage; crash logs then show only the abort address
+      assertion_level: SILENT
+
 esp32_ble:
   id: ble
 
@@ -66,9 +68,8 @@ esp32_ble_server:
 
 esphome:
   name_add_mac_suffix: true
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PREBUILT
+  build_flags:
+    - -D NSPANEL_EASY_PREBUILT
 
 http_request:
 
@@ -83,6 +84,25 @@ ota:
     password: !remove
   - id: ota_http
     platform: http_request
+    # The download blocks the main loop, so show the same dialog as for ota_std
+    on_begin:
+      then:
+        - lambda: system_flags.ota_in_progress = true;
+        - script.execute: ota_dialog_open
+    on_progress:
+      then:
+        - script.execute:
+            id: ota_dialog_progress
+            progress: !lambda return x;
+    # A failed or aborted OTA does not reboot the panel, so clear the flag to re-enable the watchdog
+    on_abort:
+      then:
+        - lambda: system_flags.ota_in_progress = false;
+        - script.execute: ota_dialog_close
+    on_error:
+      then:
+        - lambda: system_flags.ota_in_progress = false;
+        - script.execute: ota_dialog_close
 
 text:
   - id: fw_url

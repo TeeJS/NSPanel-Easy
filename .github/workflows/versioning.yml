@@ -1,29 +1,43 @@
 # This GitHub Actions workflow handles version bumping, pre-built firmware, releases, and tag updates.
 #
-# Triggered by merging a PR to the main branch, it automatically:
+# Triggered by any push to the main branch (normally a PR merge), it automatically:
 # 1. Bumps the CalVer version (YYYY.M.seq)
-# 2. Calculates the minimum upstream version (current month minus 2, YYYY.M.0)
-# 3. Resolves the "next" sentinel in min_blueprint_version, if set
-# 4. Updates min_esphome_compiler_version and blueprint homeassistant.min_version
+# 2. Calculates the minimum upstream version (previous month, YYYY.M.0)
+# 3. Resolves the "next" sentinel in min_blueprint_version and min_tft_version, if set
+# 4. Raises min_esphome_compiler_version (never lowers it) and updates blueprint homeassistant.min_version
 # 5. Updates the bug report template with current version placeholders
-# 6. Updates the blueprint version and display name
-# 7. Commits all version changes and pushes to main
-# 8. Builds pre-built firmware binaries in parallel (nspanel-easy, wall-display)
-# 9. Commits the compiled binaries, checksums, and manifests to main
-# 10. Creates a version tag and GitHub Release
-# 11. Updates the stable and latest floating tags
-# 12. Announces the release on Discord
+# 6. Updates the blueprint version and display name, resolves the "next" sentinel in its min_esphome_version,
+#    and sets its source_url to the released file (development or test URLs are never released)
+# 7. Sets the TFT version in the HMI source to the new version
+# 8. Commits all version changes and pushes to main
+# 9. Builds pre-built firmware binaries and the TFT files in parallel (nspanel-easy, wall-display, TFT)
+# 10. Commits the compiled binaries, checksums, manifests and TFT files to main
+# 11. Creates a version tag and GitHub Release, described by the PR that triggered it
+# 12. Updates the stable and latest floating tags
+# 13. Announces the release on Discord
+# 14. Brings dev up to date with the released main, creating it if missing
+#     (runs in parallel with step 13, so a failure never blocks the announcement),
+#     marks the Blueprint and the TFT source on dev with the development version 9999.99.9,
+#     and starts the HMI build on dev, so the TFT files on dev carry it too
 #
-# The workflow skips execution if the merge commit message contains
-# [skip-versioning] to prevent loops from its own version bump commits.
+# The workflow skips execution if the head commit message contains
+# [skip-versioning], preventing loops caused by its own version bump and
+# pre-built firmware commits, both of which are pushed back to main.
+#
+# Note: this workflow intentionally listens to `push` and not to
+# `pull_request: closed`. For a pull request whose head branch lives in a fork,
+# GitHub downgrades GITHUB_TOKEN to read-only and withholds repository secrets,
+# regardless of the `permissions:` block declared here. That makes every push,
+# tag and release step below fail with HTTP 403. A `push` event always runs in
+# the base repository context, with the declared permissions and full access to
+# secrets, so collaborator PRs merged directly into main behave exactly like
+# PRs merged from a local branch.
 
 ---
 name: Version, Release & Tags
 
 on:  # yamllint disable-line rule:truthy
-  pull_request:
-    types:
-      - closed
+  push:
     branches:
       - main
     paths-ignore:
@@ -36,7 +50,10 @@ jobs:
   # ---------------------------------------------------------------------------
   bump:
     name: Bump version
-    if: github.event.pull_request.merged == true
+    # Cheap pre-filter: avoids spinning up a runner for the workflow's own
+    # commits. The step-level check below is kept as a second line of defence,
+    # since head_commit is only populated for push events.
+    if: ${{ !contains(github.event.head_commit.message, '[skip-versioning]') }}
     runs-on: ubuntu-latest
     concurrency:
       group: version-and-release
@@ -51,6 +68,7 @@ jobs:
       release_sha: ${{ steps.capture_sha.outputs.sha }}
       pr_title: ${{ fromJson(steps.pr_info.outputs.result).title }}
       pr_body: ${{ fromJson(steps.pr_info.outputs.result).body }}
+      pr_notes: ${{ fromJson(steps.pr_info.outputs.result).notes }}
 
     steps:
       - name: Checkout code
@@ -81,7 +99,7 @@ jobs:
 
       - name: Set up yq
         if: steps.skip_check.outputs.skip == 'false'
-        uses: mikefarah/yq@v4.53.3
+        uses: mikefarah/yq@v4.54.3
 
       - name: Get PR information
         id: pr_info
@@ -89,11 +107,46 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
+            // On a push event there is no pull_request payload, so the PR that
+            // introduced this commit has to be resolved through the API.
+            // Direct pushes to main resolve to no PR and fall back below.
+
+            // Removes the sections added to PR descriptions by CodeRabbit and Sourcery,
+            // as they repeat the description and are not meant for the release notes.
+            const stripBotSections = (body) => {
+              let text = body.replace(/\r\n/g, '\n');
+              text = text.replace(
+                /<!-- This is an auto-generated comment: release notes by coderabbit\.ai -->[\s\S]*?<!-- end of auto-generated comment: release notes by coderabbit\.ai -->/g,
+                '');
+              text = text.replace(/<!-- review_stack_entry_start -->[\s\S]*?<!-- review_stack_entry_end -->/g, '');
+              text = text.replace(/<!-- coderabbit-ai-generated:v1 -->/g, '');
+              // Unmarked bot summaries: from the heading to the next level-2 heading, or the end
+              const heading = /^## Summary by (CodeRabbit|Sourcery)\s*$/m;
+              let match;
+              while ((match = heading.exec(text)) !== null) {
+                const rest = text.slice(match.index + match[0].length);
+                const next = rest.search(/^## /m);
+                text = text.slice(0, match.index) + (next >= 0 ? rest.slice(next) : '');
+              }
+              return text.replace(/\n{3,}/g, '\n\n').trim();
+            };
+
             try {
-              const pr = context.payload.pull_request;
+              const { data: prs } =
+                await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  commit_sha: context.sha
+                });
+              const pr = prs.find(p => p.merged_at) || prs[0];
+              if (!pr) {
+                throw new Error(`No pull request associated with ${context.sha}`);
+              }
+              const notes = stripBotSections(pr.body || '');
               return {
                 title: pr.title,
-                body: pr.body || 'No description provided',
+                body: notes || 'No description provided',
+                notes: notes,
                 number: pr.number,
                 found: true
               };
@@ -102,6 +155,7 @@ jobs:
               return {
                 title: 'Version update',
                 body: 'Automated version bump',
+                notes: '',
                 number: null,
                 found: false
               };
@@ -144,12 +198,12 @@ jobs:
           VERSION_YEAR=$(echo "$CURRENT_VERSION" | awk -F. '{print $1}')
           VERSION_MONTH=$(echo "$CURRENT_VERSION" | awk -F. '{print $2}')
 
-          # Increment sequence or reset for a new month
+          # Increment sequence or reset to 0 for a new month (first release is YYYY.M.0)
           if [[ "$CURRENT_YEAR" == "$VERSION_YEAR" \
              && "$CURRENT_MONTH" == "$VERSION_MONTH" ]]; then
             NEXT_SEQ=$((CURRENT_SEQ + 1))
           else
-            NEXT_SEQ=1
+            NEXT_SEQ=0
           fi
 
           NEXT_VERSION="${CURRENT_YEAR}.${CURRENT_MONTH}.${NEXT_SEQ}"
@@ -160,14 +214,14 @@ jobs:
         id: min_upstream
         if: steps.skip_check.outputs.skip == 'false'
         run: |
-          # Minimum upstream version is always 2 months behind the current month,
-          # with patch fixed at 0 (e.g. April 2026 -> 2026.2.0, Jan 2026 -> 2025.11.0).
+          # Minimum upstream version is always 1 month behind the current month,
+          # with patch fixed at 0 (e.g. April 2026 -> 2026.3.0, Jan 2026 -> 2025.12.0).
           # This is the contract for the minimum ESPHome compiler and Home Assistant
           # versions required to build and run NSPanel Easy.
           CURRENT_YEAR=$(date +%Y)
           CURRENT_MONTH=$(date +%-m)  # No leading zero
 
-          MIN_MONTH=$((CURRENT_MONTH - 2))
+          MIN_MONTH=$((CURRENT_MONTH - 1))
           MIN_YEAR=$CURRENT_YEAR
           if [[ $MIN_MONTH -le 0 ]]; then
             MIN_MONTH=$((MIN_MONTH + 12))
@@ -185,7 +239,7 @@ jobs:
         run: |
           yq eval '.version = strenv(NEW_VERSION)' -i ./versioning/version.yaml
 
-      - name: Resolve min_blueprint_version sentinel and update upstream versions
+      - name: Resolve min_blueprint_version and min_tft_version sentinels and update upstream versions
         if: steps.skip_check.outputs.skip == 'false'
         env:
           NEW_VERSION: ${{ steps.next_version.outputs.version }}
@@ -213,16 +267,45 @@ jobs:
             echo "min_blueprint_version is already set to ${MIN_BP}, no sentinel to resolve"
           fi
 
-          # Always update the minimum ESPHome compiler version to 2 months ago,
-          # keeping the upstream contract in sync with the release date.
-          sed -i \
-            "s/^  min_esphome_compiler_version: .*/  min_esphome_compiler_version: ${MIN_UPSTREAM_VERSION}/" \
-            "$ESPHOME_VERSION_FILE"
-          if ! grep -q "^  min_esphome_compiler_version: ${MIN_UPSTREAM_VERSION}$" "$ESPHOME_VERSION_FILE"; then
-            echo "ERROR: Failed to update min_esphome_compiler_version in $ESPHOME_VERSION_FILE"
+          # The TFT carries the release version, so min_tft_version is resolved the same way:
+          # "next" or "${version}" requires the TFT built for this exact release.
+          if grep -qE '^  min_tft_version: (next|\$\{version\})$' "$ESPHOME_VERSION_FILE"; then
+            sed -i \
+              "s/^  min_tft_version: .*/  min_tft_version: ${NEW_VERSION}/" \
+              "$ESPHOME_VERSION_FILE"
+            if ! grep -q "^  min_tft_version: ${NEW_VERSION}$" "$ESPHOME_VERSION_FILE"; then
+              echo "ERROR: Failed to resolve min_tft_version sentinel in $ESPHOME_VERSION_FILE"
+              exit 1
+            fi
+            echo "Resolved min_tft_version sentinel to ${NEW_VERSION}"
+          else
+            MIN_TFT=$(grep "^  min_tft_version:" "$ESPHOME_VERSION_FILE" | awk '{print $2}')
+            echo "min_tft_version is already set to ${MIN_TFT}, no sentinel to resolve"
+          fi  # if (min_tft_version sentinel)
+
+          # Raise the minimum ESPHome compiler version to the previous month, keeping the
+          # upstream contract in sync with the release date. A higher value set
+          # manually (because a change requires a newer ESPHome) is kept, as
+          # lowering it would allow builds that fail to compile.
+          CURRENT_MIN_ESPHOME=$(grep "^  min_esphome_compiler_version:" "$ESPHOME_VERSION_FILE" | awk '{print $2}')
+          if [[ ! "$CURRENT_MIN_ESPHOME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Invalid min_esphome_compiler_version '${CURRENT_MIN_ESPHOME}' in $ESPHOME_VERSION_FILE"
             exit 1
           fi
-          echo "Updated min_esphome_compiler_version to ${MIN_UPSTREAM_VERSION}"
+          # sort -V compares each CalVer segment numerically (2026.10.0 > 2026.9.2)
+          HIGHEST_MIN_ESPHOME=$(printf '%s\n%s\n' "$CURRENT_MIN_ESPHOME" "$MIN_UPSTREAM_VERSION" | sort -V | tail -n 1)
+          if [[ "$HIGHEST_MIN_ESPHOME" == "$CURRENT_MIN_ESPHOME" ]]; then
+            echo "Keeping min_esphome_compiler_version ${CURRENT_MIN_ESPHOME} (not older than ${MIN_UPSTREAM_VERSION})"
+          else
+            sed -i \
+              "s/^  min_esphome_compiler_version: .*/  min_esphome_compiler_version: ${MIN_UPSTREAM_VERSION}/" \
+              "$ESPHOME_VERSION_FILE"
+            if ! grep -q "^  min_esphome_compiler_version: ${MIN_UPSTREAM_VERSION}$" "$ESPHOME_VERSION_FILE"; then
+              echo "ERROR: Failed to update min_esphome_compiler_version in $ESPHOME_VERSION_FILE"
+              exit 1
+            fi
+            echo "Updated min_esphome_compiler_version from ${CURRENT_MIN_ESPHOME} to ${MIN_UPSTREAM_VERSION}"
+          fi  # if [[ "$HIGHEST_MIN_ESPHOME" == "$CURRENT_MIN_ESPHOME" ]]
 
       - name: Extract cross-component version information
         id: versions
@@ -245,12 +328,12 @@ jobs:
         env:
           VERSION: ${{ steps.versions.outputs.version }}
           MIN_BLUEPRINT_VERSION: ${{ steps.versions.outputs.min_blueprint_version }}
-          MIN_TFT_VERSION: ${{ steps.versions.outputs.min_tft_version }}
         run: |
           # Use label-anchored Python script to avoid fragile body index references.
+          # The TFT carries the release version, so its placeholder is the release version too.
           python3 .github/scripts/update_bug_template.py \
             .github/ISSUE_TEMPLATE/bug.yml \
-            "$MIN_TFT_VERSION" \
+            "$VERSION" \
             "$VERSION" \
             "$MIN_BLUEPRINT_VERSION"
 
@@ -285,8 +368,46 @@ jobs:
             exit 1
           fi
 
+          # If min_esphome_version is set to the sentinel "next", replace it with the
+          # actual version being released, tying the Blueprint's firmware requirement
+          # to this exact release. Otherwise the existing requirement is kept.
+          if grep -qE '^  min_esphome_version: next$' "$BLUEPRINT"; then
+            sed -i \
+              "s/^  min_esphome_version: .*/  min_esphome_version: ${NEW_VERSION}/" \
+              "$BLUEPRINT"
+            if ! grep -q "^  min_esphome_version: ${NEW_VERSION}$" "$BLUEPRINT"; then
+              echo "ERROR: Failed to resolve min_esphome_version sentinel in $BLUEPRINT"
+              exit 1
+            fi
+            echo "Resolved min_esphome_version sentinel to ${NEW_VERSION}"
+          else
+            MIN_ESPHOME=$(grep "^  min_esphome_version:" "$BLUEPRINT" | awk '{print $2}')
+            echo "min_esphome_version is already set to ${MIN_ESPHOME}, no sentinel to resolve"
+          fi
+
+          # Set the blueprint's source URL to the released file, used by Home Assistant to
+          # re-import the blueprint. Development or test environments may point it elsewhere
+          # (a fork, a branch), which must never reach a release.
+          SOURCE_URL="https://raw.githubusercontent.com/edwardtfn/NSPanel-Easy/refs/tags/latest/nspanel_easy_blueprint.yaml"
+          if [ "$(grep -c '^  source_url: ' "$BLUEPRINT")" -ne 1 ]; then
+            echo "ERROR: Expected exactly one source_url line in $BLUEPRINT"
+            exit 1
+          fi
+          if grep -qxF "  source_url: ${SOURCE_URL}" "$BLUEPRINT"; then
+            echo "source_url is already set to ${SOURCE_URL}"
+          else
+            OLD_SOURCE_URL=$(grep '^  source_url: ' "$BLUEPRINT" | sed 's/^  source_url: //')
+            # '|' as the sed delimiter, as the URL contains '/'
+            sed -i "s|^  source_url: .*|  source_url: ${SOURCE_URL}|" "$BLUEPRINT"
+            if ! grep -qxF "  source_url: ${SOURCE_URL}" "$BLUEPRINT"; then
+              echo "ERROR: Failed to update source_url in $BLUEPRINT"
+              exit 1
+            fi
+            echo "::warning title=Blueprint source_url::Replaced '${OLD_SOURCE_URL}' with the release URL"
+          fi
+
           # Update the minimum Home Assistant version required to run this blueprint,
-          # kept 2 months behind the release date to match the upstream contract.
+          # kept 1 month behind the release date to match the upstream contract.
           sed -i \
             "s/^    min_version: .*/    min_version: ${MIN_UPSTREAM_VERSION}/" \
             "$BLUEPRINT"
@@ -294,6 +415,15 @@ jobs:
             echo "ERROR: Failed to update min_version in $BLUEPRINT"
             exit 1
           fi
+
+      - name: Set the TFT version in the HMI source
+        if: steps.skip_check.outputs.skip == 'false'
+        env:
+          NEW_VERSION: ${{ steps.next_version.outputs.version }}
+        run: |
+          # The TFT files are built from this source by the build-tft job, so they
+          # carry the same version as the firmware and the Blueprint.
+          python3 .github/scripts/set_tft_version.py "$NEW_VERSION"
 
       - name: Restore YAML document end markers
         if: steps.skip_check.outputs.skip == 'false'
@@ -312,7 +442,7 @@ jobs:
           NEW_VERSION: ${{ steps.next_version.outputs.version }}
         run: |
           git add ./versioning/version.yaml .github/ISSUE_TEMPLATE/bug.yml \
-                  esphome/nspanel_esphome_version.yaml nspanel_easy_blueprint.yaml
+                  esphome/nspanel_esphome_version.yaml nspanel_easy_blueprint.yaml hmi/src
           git commit -m "Bump version to ${NEW_VERSION} [skip-versioning]"
 
       - name: Push changes to main
@@ -516,12 +646,63 @@ jobs:
           retention-days: 1
 
   # ---------------------------------------------------------------------------
-  # Collect both firmware artifacts, commit to main, tag, and release.
-  # Runs only after both build jobs succeed.
+  # Build the TFT files from the HMI source carrying the release version.
+  # Runs in parallel with the firmware builds once bump completes.
+  # ---------------------------------------------------------------------------
+  build-tft:
+    name: Build TFT files
+    needs: bump
+    if: needs.bump.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout post-bump main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.bump.outputs.release_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Invoked through bash: the exec bit does not survive every Windows clone.
+      - name: Build HMI and TFT from source
+        run: bash hmi/dev/scripts/hmi_build.sh
+
+      - name: Verify the TFT version
+        env:
+          NEW_VERSION: ${{ needs.bump.outputs.version }}
+        run: |
+          # Every TFT reports the version it carries to the firmware at boot, so
+          # a TFT without the release version would never match the firmware.
+          ok=true
+          for tft in hmi/*.tft; do
+            if grep -a -q -F "$NEW_VERSION" "$tft"; then
+              echo "OK: ${tft} carries ${NEW_VERSION}"
+            else
+              echo "ERROR: ${tft} does not carry ${NEW_VERSION}"
+              ok=false
+            fi  # if (version found)
+          done  # for tft
+          [ "$ok" = true ] || exit 1
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: prebuilt-tft
+          path: |
+            hmi/*.hmi
+            hmi/*.tft
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # Collect the firmware and TFT artifacts, commit to main, tag, and release.
+  # Runs only after all build jobs succeed.
   # ---------------------------------------------------------------------------
   commit-and-release:
     name: Commit artifacts & release
-    needs: [bump, build-nspanel, build-wall-display]
+    needs: [bump, build-nspanel, build-wall-display, build-tft]
     if: needs.bump.outputs.skip == 'false'
     runs-on: ubuntu-latest
     concurrency:
@@ -533,6 +714,7 @@ jobs:
     outputs:
       released: ${{ steps.push_tag.outcome == 'success' }}
       version: ${{ needs.bump.outputs.version }}
+      release_sha: ${{ steps.capture_release_sha.outputs.sha }}
       release_url: ${{ steps.create_release.outputs.url }}
 
     steps:
@@ -575,6 +757,12 @@ jobs:
           name: prebuilt-wall-display
           path: prebuilt/
 
+      - name: Download TFT artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: prebuilt-tft
+          path: hmi/
+
       - name: Verify pre-built artifacts
         run: |
           # Check all required files exist and are non-empty (-s: exists and size > 0).
@@ -586,7 +774,11 @@ jobs:
             prebuilt/nspanel_esphome_prebuilt.manifest.json \
             prebuilt/wall_display.bin \
             prebuilt/wall_display.bin.md5 \
-            prebuilt/wall_display.manifest.json; do
+            prebuilt/wall_display.manifest.json \
+            hmi/nspanel_blank.tft \
+            hmi/nspanel_landscape.tft \
+            hmi/nspanel_landscape_left.tft \
+            hmi/nspanel_portrait.tft; do
             if [ ! -s "$f" ]; then
               echo "ERROR: missing or empty file: $f"
               ok=false
@@ -600,10 +792,13 @@ jobs:
         env:
           NEW_VERSION: ${{ needs.bump.outputs.version }}
         run: |
-          # Stage all changes under prebuilt/ including deletions of stale files.
+          # Stage all changes under prebuilt/ including deletions of stale files,
+          # and the HMI and TFT files built for this release, which the firmware
+          # downloads from the release tag.
           git add -A prebuilt/
+          git add hmi/*.hmi hmi/*.tft
           git diff --cached --quiet || \
-            git commit -m "build: pre-built firmware for v${NEW_VERSION} [skip-versioning]"
+            git commit -m "build: pre-built firmware and TFT files for v${NEW_VERSION} [skip-versioning]"
 
       - name: Push artifacts to main
         env:
@@ -616,20 +811,28 @@ jobs:
             exit 1
           }
 
+      - name: Capture release SHA
+        id: capture_release_sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       # -------------------------------------------------------------------
       # Tag and release (after binary commit, so tag points to final state)
       # -------------------------------------------------------------------
 
-      - name: Build tag message from PR
+      - name: Build tag message and release notes from PR
         env:
           NEW_VERSION: ${{ needs.bump.outputs.version }}
           PR_TITLE: ${{ needs.bump.outputs.pr_title }}
           PR_BODY: ${{ needs.bump.outputs.pr_body }}
+          PR_NOTES: ${{ needs.bump.outputs.pr_notes }}
         run: |
           {
             printf '# v%s - %s\n\n' "$NEW_VERSION" "$PR_TITLE"
             printf '%s\n' "$PR_BODY"
           } > tag_message.txt
+          # The release description is the PR description (without the bot summaries),
+          # followed by the generated notes. Left empty when there is no description.
+          printf '%s\n' "$PR_NOTES" > release_notes.md
 
       - name: Create and push version tag
         id: push_tag
@@ -647,6 +850,7 @@ jobs:
         with:
           tag_name: v${{ needs.bump.outputs.version }}
           name: v${{ needs.bump.outputs.version }} - ${{ needs.bump.outputs.pr_title }}
+          body_path: release_notes.md
           generate_release_notes: true
 
       # -------------------------------------------------------------------
@@ -677,7 +881,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Announce the new release on Discord.
-  # Always runs last — only when a release was actually published.
+  # Runs after the release, in parallel with sync-dev — only when a release
+  # was actually published.
   # ---------------------------------------------------------------------------
   notify-discord:
     name: Notify Discord
@@ -702,4 +907,167 @@ jobs:
             -H "Content-Type: application/json" \
             -d @- \
             "$DISCORD_WEBHOOK"
+
+  # ---------------------------------------------------------------------------
+  # Keep the ESPHome build sizes of the release as those of main, for the PR
+  # comment of PRs targeting main (see pr_metrics_comment.yml). The released
+  # main is dev at the release PR's merge, whose sizes esphome_build.yml keeps
+  # in esphome_build_sizes/dev.json on the metrics branch: they are copied to
+  # main.json there, only when they were measured on a commit of the release
+  # with the same firmware (no firmware file changed since, apart from the
+  # version bump). Otherwise (dev's build of the last firmware change still
+  # running, or no sizes of dev yet), main.json is left as it is.
+  # ---------------------------------------------------------------------------
+  sizes-main:
+    name: Save build sizes of main
+    needs: [commit-and-release]
+    if: needs.commit-and-release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      # Full history without file contents, to compare the release with the commit the sizes were measured on
+      - name: Checkout released main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: '0'
+          filter: 'blob:none'
+
+      - name: Copy the sizes of dev to main
+        env:
+          VERSION: ${{ needs.commit-and-release.outputs.version }}
+        run: |
+          .github/scripts/metrics_branch_update.sh esphome_build_sizes/main.json \
+            "chore: Update the ESPHome build sizes of main (v${VERSION})" \
+            .github/scripts/metrics_copy_release_sizes.sh
+
+  # ---------------------------------------------------------------------------
+  # Bring dev up to date with the released main, so the version bump and the
+  # pre-built firmware commits do not leave dev behind main.
+  # Runs in parallel with notify-discord, so a failure here never blocks the
+  # announcement. A conflict fails this job and is left for manual resolution;
+  # dev is never force-pushed.
+  # Note: pushes made with GITHUB_TOKEN do not trigger other workflows, so CI
+  # does not run on the updated dev.
+  # ---------------------------------------------------------------------------
+  sync-dev:
+    name: Sync dev with main
+    needs: [commit-and-release]
+    if: needs.commit-and-release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: sync-dev
+      cancel-in-progress: false
+    permissions:
+      actions: write  # Start the HMI build on dev
+      contents: write
+
+    steps:
+      - name: Checkout released main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.commit-and-release.outputs.release_sha }}
+          fetch-depth: 0
+
+      - name: Set up Git
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+
+      - name: Fast-forward, merge or create dev
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ needs.commit-and-release.outputs.release_sha }}
+          NEW_VERSION: ${{ needs.commit-and-release.outputs.version }}
+        run: |
+          if [[ -z "$RELEASE_SHA" ]]; then
+            echo "ERROR: release SHA is empty"
+            exit 1
+          fi
+
+          # Exit code 2 means the branch does not exist; any other failure is
+          # an error and must not be taken as a missing branch.
+          RC=0
+          git ls-remote --exit-code --heads origin dev > /dev/null || RC=$?
+          if [[ $RC -eq 2 ]]; then
+            echo "dev does not exist, creating it from ${RELEASE_SHA}"
+            git push origin "${RELEASE_SHA}:refs/heads/dev"
+            exit 0
+          elif [[ $RC -ne 0 ]]; then
+            echo "ERROR: could not query the dev branch (exit code ${RC})"
+            exit 1
+          fi  # if [[ $RC -eq 2 ]]
+
+          git fetch origin dev
+
+          if git merge-base --is-ancestor "$RELEASE_SHA" origin/dev; then
+            echo "dev already contains ${RELEASE_SHA}, nothing to do"
+          elif git merge-base --is-ancestor origin/dev "$RELEASE_SHA"; then
+            # Normal case: dev has nothing beyond the released main.
+            echo "Fast-forwarding dev to ${RELEASE_SHA}"
+            git push origin "${RELEASE_SHA}:refs/heads/dev"
+          else
+            # dev received commits during the release window: merge main into it.
+            echo "dev has diverged from main, merging ${RELEASE_SHA} into dev"
+            git checkout -B dev origin/dev
+            if ! git merge --no-ff "$RELEASE_SHA" -m "Merge main (v${NEW_VERSION}) into dev"; then
+              # The HMI and TFT files are build outputs, rebuilt on dev from its source at the end
+              # of this job, so a conflict on them is resolved by keeping dev's files.
+              # Any other conflict is left for manual resolution.
+              CONFLICTS=$(git diff --name-only --diff-filter=U)
+              if [[ -n "$CONFLICTS" ]] && ! grep -qvE '^hmi/[^/]+\.(hmi|tft)$' <<< "$CONFLICTS"; then
+                echo "Keeping dev's build outputs for: ${CONFLICTS//$'\n'/ }"
+                # shellcheck disable=SC2086  # Word splitting intended: paths without spaces
+                git checkout --ours -- $CONFLICTS
+                # shellcheck disable=SC2086
+                git add -- $CONFLICTS
+                git commit --no-edit
+              else
+                git merge --abort
+                echo "ERROR: merging main into dev conflicts; resolve it manually"
+                exit 1
+              fi  # if (only build outputs conflict)
+            fi  # if ! git merge
+            # A plain push: if dev moved again meanwhile, it is rejected rather than overwritten.
+            git push origin HEAD:refs/heads/dev
+          fi  # if git merge-base --is-ancestor "$RELEASE_SHA" origin/dev
+
+      # A Blueprint or a TFT taken from dev must never look like a release, so dev carries a development version.
+      # Only the Blueprint's name and blueprint_version, and the TFT version in the HMI source, are changed:
+      # versioning/version.yaml stays the real version, as the next release is calculated from it.
+      # The release bump overwrites them again.
+      - name: Mark the Blueprint and the TFT source on dev as a development version
+        env:
+          DEV_VERSION: "9999.99.9"
+        run: |
+          BLUEPRINT="nspanel_easy_blueprint.yaml"
+          git fetch origin dev
+          git checkout -B dev origin/dev
+          sed -i \
+            "s/^  name: NSPanel Easy Configuration.*/  name: NSPanel Easy Configuration (v${DEV_VERSION})/" \
+            "$BLUEPRINT"
+          sed -i "s/^  blueprint_version: .*/  blueprint_version: ${DEV_VERSION}/" "$BLUEPRINT"
+          if ! grep -q "^  name: NSPanel Easy Configuration (v${DEV_VERSION})$" "$BLUEPRINT" \
+             || ! grep -q "^  blueprint_version: ${DEV_VERSION}$" "$BLUEPRINT"; then
+            echo "ERROR: Failed to set the development version in $BLUEPRINT"
+            exit 1
+          fi  # if (version lines not set)
+          python3 .github/scripts/set_tft_version.py "$DEV_VERSION"
+          if git diff --quiet; then
+            echo "The Blueprint and the TFT source on dev already have the development version ${DEV_VERSION}"
+            exit 0
+          fi  # if (nothing changed)
+          git commit -am "chore: Mark the Blueprint and the TFT source on dev as development version ${DEV_VERSION}"
+          # A plain push: if dev moved again meanwhile, it is rejected rather than overwritten.
+          git push origin HEAD:refs/heads/dev
+
+      # Pushes made with GITHUB_TOKEN do not start other workflows, but a dispatch does.
+      # The HMI build commits the TFT files built from the development source to dev,
+      # replacing the release TFT files merged from main. It commits nothing when they match.
+      - name: Build the TFT files on dev
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run hmi_build.yml --repo "${GITHUB_REPOSITORY}" --ref dev
 ...

@@ -13,6 +13,20 @@ substitutions:
   ##############################
   TAG_API: nspanel.api
   EVENT_NAME: esphome.nspanel_easy
+  api_stale_grace_period: '30s'  # Time without Home Assistant before the values on display are indicated as stale
+  api_encryption_key: ""  # Encrypts the communication with Home Assistant (see docs/customization.md#api-encryption)
+
+  # API encryption - selected in `packages` below
+  _pkg_api_encryption:
+    api:
+      encryption:
+        key: ${api_encryption_key}
+
+packages:
+  # yamllint disable rule:colons
+  api_subscribe:  !include nspanel_esphome_api_subscribe.yaml
+  api_encryption: ${ _pkg_api_encryption if api_encryption_key else {} }
+  # yamllint enable rule:colons
 
 api:
   id: api_server
@@ -22,7 +36,7 @@ api:
   on_client_connected:
     then:
       - lambda: |-
-          boot_log->execute("API", "Client connected");
+          ESP_LOGD("${TAG_BOOT}", "API: Client connected");
       - wait_until:
           condition:
             api.connected:
@@ -33,24 +47,24 @@ api:
             ESP_LOGD("${TAG_API}", "Client connected but did not subscribe to states (likely logger-only)");
             return;
           }
-          boot_log->execute("API", "Home Assistant is connected");
+          ESP_LOGD("${TAG_BOOT}", "API: Home Assistant is connected");
           update_flag_api_ready->execute();
 
   on_client_disconnected:
     then:
       - script.execute: update_flag_api_ready
+      - lambda: |-
+          // A settings send cut by the disconnection of Home Assistant misses the calls made while disconnected. If its
+          // end still arrives after the connection is back, the settings are requested again, as after a display
+          // restart. Not for other clients, such as the ESPHome logs, while Home Assistant stays connected.
+          // find() works on the std::string of ESPHome 2026.11 and on the StringRef of later versions (no rfind)
+          const bool home_assistant = client_info.find("Home Assistant") == 0 or
+                                      !api_server->is_connected_with_state_subscription();
+          if (home_assistant and blueprint_settings_state == BlueprintSettingsState::PENDING) {
+            blueprint_settings_resend = true;
+          }  // if (Home Assistant disconnected during a send)
 
   actions:
-    # Sends custom commands directly to the display for dynamic interactions and updates.
-    - action: command
-      variables:
-        cmd: string  # Command string to be sent. Refer to the Nextion Instruction Set for supported commands: https://nextion.tech/instruction-set/
-      then:
-        - lambda: |-
-            ESP_LOGW("${TAG_API}", "Action: command (DEPRECATED)");
-            ESP_LOGV("${TAG_API}", "  cmd: %s", cmd.c_str());
-            disp1->send_command(cmd.c_str());
-
     # Changes the foreground color of a specified component on the display.
     - action: component_color
       variables:
@@ -59,6 +73,7 @@ api:
         color: int[]  # New color for the component, specified as an RGB array (e.g., [255, 0, 0] for red).
       then:
         - lambda: |-
+            if (page == "mem") blueprint_setting_received();
             const uint16_t color565 = rgbTo565(color);
             ESP_LOGV("${TAG_API}", "Action: component_color");
             ESP_LOGV("${TAG_API}", "  page: %s", page.c_str());
@@ -93,6 +108,20 @@ api:
               return;
             }
 
+            // Title and icon for the next entity details page: [entity, title, icon].
+            // Sent by the Blueprint right before `entity_details_show`, so it is stored here,
+            // synchronously, instead of in the queued script: a busy queue could otherwise
+            // store it after the page change that reports it back.
+            if (page == "mem" && id == "details_overlap") {
+              details_overlap.entity = txt_list[0];
+              details_overlap.title = (txt_list.size() > 1) ? txt_list[1] : "";
+              details_overlap.icon = (txt_list.size() > 2) ? txt_list[2] : "";
+              ESP_LOGV("${TAG_API}", "  details_overlap: '%s', '%s', '%s'", details_overlap.entity.c_str(),
+                       details_overlap.title.c_str(), details_overlap.icon.c_str());
+              return;
+            }  // if (page == "mem" && id == "details_overlap")
+
+            if (page == "mem") blueprint_setting_received();
             action_component_text_list->execute(
               page.c_str(),
               id.c_str(),
@@ -107,6 +136,7 @@ api:
         val: int      # New integer value to set for the component. Adjust based on the data type you're displaying.
       then:
         - lambda: |-
+            if (page == "mem") blueprint_setting_received();
             action_component_val->execute(
               page.c_str(),
               id.c_str(),
@@ -146,6 +176,10 @@ api:
             else if (entity_id.domain == "input_boolean")       entity_id.domain = "switch";
             else if (entity_id.domain == "input_button")        entity_id.domain = "button";
             else if (entity_id.domain == "input_select")        entity_id.domain = "select";
+            else if (entity_id.domain == "lawn_mower")          entity_id.domain = "vacuum";
+            // Humidifiers (and dehumidifiers) share the water heater page: one setpoint, a mode list
+            // and on/off. The Blueprint renders humidity on it and translates the page's actions.
+            else if (entity_id.domain == "humidifier")          entity_id.domain = "water_heater";
             #ifdef NSPANEL_EASY_ADDON_CLIMATE_BASE
             if (entity == "embedded_climate")                   entity_id.domain = "climate";
             #endif  // NSPANEL_EASY_ADDON_CLIMATE_BASE
@@ -154,16 +188,75 @@ api:
                 or entity == "embedded_climate"
                 #endif  // NSPANEL_EASY_ADDON_CLIMATE_BASE
                 ) {
+              const uint8_t details_page_id = get_page_id(entity_id.domain.c_str());
+              const bool entity_changed = (detailed_entity->state != entity);
               detailed_entity->publish_state(entity);
-              goto_page->execute(get_page_id(entity_id.domain.c_str()));
-              disp1->send_command_printf("back_page_id=%" PRIu8, get_page_id(back_page.c_str()));
+              if (details_page_id != UINT8_MAX and details_page_id == current_page_id and entity_changed) {
+                // `goto_page` ignores requests for the current page, so reload it directly.
+                // The reload fires `on_page`, which reports the new entity to the Blueprint.
+                ESP_LOGD("${TAG_API}", "Reload page '%s' for '%s'", page_names[details_page_id], entity.c_str());
+                disp1->goto_page(details_page_id);
+              } else {
+                goto_page->execute(details_page_id);
+              }  // if (same page, different entity)
+              // An empty `back_page` means "keep the current return target".
+              // An unknown page name would resolve to UINT8_MAX, which is not a valid
+              // page and would break the back button, so fall back to the home page.
+              if (!back_page.empty()) {
+                uint8_t back_page_id = get_page_id(back_page.c_str());
+                if (back_page_id == UINT8_MAX) {
+                  ESP_LOGW("${TAG_API}", "Unknown back_page '%s', falling back to home", back_page.c_str());
+                  back_page_id = home_page_id;
+                } else if (back_page_id == get_page_id("home")) {
+                  back_page_id = home_page_id;  // The selected home page, such as the simple one (#339)
+                }  // if (back_page_id)
+                disp1->send_command_printf("back_page_id=%" PRIu8, back_page_id);
+              }
             }
+
+    # State and attributes of the entities shown on an entity details page, for the firmware to render.
+    # The Blueprint sends the raw data instead of computing each text and value itself (issue #636).
+    - action: entity_snapshot
+      variables:
+        snapshot: string  # JSON: {"page", "constructor", "entities": [{"role", "entity_id", "exists", "state", "name", "attributes"}]}
+      then:
+        - lambda: |-
+            ESP_LOGV("${TAG_API}", "Action: entity_snapshot (%zu bytes)", snapshot.size());
+            if (snapshot.size() > ENTITY_SNAPSHOT_MAX_SIZE) {
+              ESP_LOGW("${TAG_API}", "Entity snapshot of %zu bytes is above %zu, ignored", snapshot.size(),
+                       ENTITY_SNAPSHOT_MAX_SIZE);
+              return;
+            }  // if (snapshot too large)
+            if (!parse_entity_snapshot(snapshot, entity_snapshot)) {
+              ESP_LOGW("${TAG_API}", "Invalid entity snapshot, ignored");
+              return;
+            }  // if (invalid snapshot)
+            ESP_LOGD("${TAG_API}", "Entity snapshot for page '%s' (%zu entities, constructor: %s)",
+                     entity_snapshot.page.c_str(), entity_snapshot.entities.size(),
+                     YESNO(entity_snapshot.constructor));
+            // A snapshot sent just before the user left the page would draw over the page now shown
+            if (current_page_id != get_page_id(entity_snapshot.page.c_str())) {
+              ESP_LOGD("${TAG_API}", "Page '%s' is no longer shown; snapshot ignored", entity_snapshot.page.c_str());
+              return;
+            }  // if (page not shown)
+            // A snapshot of the entity shown before on this page, arriving late, would draw over the entity now
+            // shown. A page opened without an entity (e.g. the climate page from the home page) has no entity id
+            // here, and takes its entity from the snapshot.
+            const SnapshotEntity *main_entity = entity_snapshot.find("main");
+            const std::string &shown_entity = detailed_entity->state;
+            if (main_entity != nullptr and shown_entity.find('.') != std::string::npos and
+                main_entity->entity_id != shown_entity) {
+              ESP_LOGD("${TAG_API}", "Page '%s' now shows '%s'; snapshot of '%s' ignored", entity_snapshot.page.c_str(),
+                       shown_entity.c_str(), main_entity->entity_id.c_str());
+              return;
+            }  // if (snapshot of another entity)
+            entity_snapshot_received->execute();
 
     - action: icon  # Updates icon, color, and visibility for display components
       variables:
         page: string       # Page name for visibility control (mandatory).
         id: string         # Identifier of the component.
-        icon: string       # Icon codepoint, e.g., "/uE6E8" for `mdi:lightbulb-on-outline`.
+        icon: string       # Icon codepoint, e.g., "\uE6E8" for `mdi:lightbulb-on-outline`.
         icon_color: int[]  # RGB color array for the icon, e.g., [0, 255, 0] for green.
         visible: bool      # Set to `true` for visible or `false` for hidden.
       then:
@@ -180,11 +273,11 @@ api:
             ESP_LOGV("${TAG_API}", "  page: '%s'", page.c_str());
 
             const bool is_chip_target = (page == "chips");
-            const bool is_home_page = (page == "home");
-            const bool is_current_page = (page == current_page->state) || (is_chip_target && is_chips_page);
+            const bool target_is_home_page = (page == "home");
+            const bool target_is_current_page = (page == current_page->state) || is_chip_target;
 
             // Only process if home page (global) OR current page
-            if (!is_home_page && !is_current_page && !is_current_page) {
+            if (!target_is_home_page && !target_is_current_page) {
               ESP_LOGV("${TAG_API}", "Skipping: Not current page");
               return;
             }
@@ -209,16 +302,33 @@ api:
               icon.c_str(),
               icon_color.size() == 3 ? rgbTo565(icon_color) : -1,
               visible,
-              is_home_page,
-              is_current_page
+              target_is_home_page,
+              target_is_current_page
             );
 
+display:
+  - id: !extend disp1
+    on_custom_binary_sensor:
+      then:
+        - lambda: |-
+            // Sent by the display when something requiring Home Assistant is used while it is not connected
+            if (key != "api_unavailable" or !value) return;
+            ESP_LOGW("${TAG_API}", "Home Assistant needed on page '%s'", page_names[current_page_id]);
+            api_unavailable_feedback->execute();
+
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_API
+  build_flags:
+    - -D NSPANEL_EASY_API
 
 script:
+  # Runs when an entity snapshot arrives; each page extends it and renders its own snapshot.
+  # The snapshot is in `entity_snapshot`, valid until the next one arrives.
+  - id: entity_snapshot_received
+    mode: restart
+    then:
+      - lambda: |-
+          ESP_LOGV("${TAG_API}", "Script: entity_snapshot_received (page '%s')", entity_snapshot.page.c_str());
+
   - id: action_component_color
     mode: single
     parameters:
@@ -233,7 +343,6 @@ script:
           ESP_LOGV("${TAG_API}", "  color:     %" PRIu16, color);
           if (page == "mem") return;
           if (page == "chips") return;
-          if (display_easy) return;  // To do: Implement logic for new format
           if (page.empty()) {
             disp1->set_component_font_color(component.c_str(), color);
             return;
@@ -295,6 +404,12 @@ script:
             return;
           }
 
+          // An empty list has no text to show; the packages extending this script still get it (e.g. to clear a list)
+          if (txt_list.empty()) {
+            ESP_LOGV("${TAG_API}", "  Empty list, no text to write");
+            return;
+          }  // if (txt_list.empty())
+
           std::string txt_str = txt_list.back();
           if      (txt_str == "${SENTINEL_UNAVAILABLE}") txt_str = "${LOCALIZATION[LANG].unavailable}";
           else if (txt_str == "${SENTINEL_UNKNOWN}")     txt_str = "${LOCALIZATION[LANG].unknown}";
@@ -318,8 +433,52 @@ script:
           ESP_LOGV("${TAG_API}", "Script: action_component_val");
           ESP_LOGV("${TAG_API}", "  page: %s", page.c_str());
           ESP_LOGV("${TAG_API}", "  component: %s", component.c_str());
-          ESP_LOGV("${TAG_API}", "  val: %i", val);
-          if (page == "mem") return;
+          ESP_LOGV("${TAG_API}", "  val: %" PRId32, val);
+          if (page == "mem") {
+            // Sets how buttons bound to an unavailable entity are rendered, for every
+            // per-entity button surface at once: button pages, climate page custom
+            // buttons and home page custom buttons. Held on the device because the home
+            // page custom buttons are rendered locally from API subscriptions, with no
+            // blueprint round trip to carry a per-call parameter.
+            // Values: 0 = render as off (legacy), 1 = indicate, 2 = hide.
+            if (component == "unavailable_behavior") {
+              nspanel_easy::UnavailableBehavior requested;
+              switch (val) {
+                case 0:
+                  requested = nspanel_easy::UnavailableBehavior::RENDER_AS_OFF;
+                  break;
+                case 1:
+                  requested = nspanel_easy::UnavailableBehavior::INDICATE;
+                  break;
+                case 2:
+                  requested = nspanel_easy::UnavailableBehavior::HIDE;
+                  break;
+                default:
+                  ESP_LOGW("${TAG_API}", "Unknown unavailable_behavior %" PRId32 ", keeping current", val);
+                  return;
+              }  // switch (val)
+
+              if (requested == nspanel_easy::unavailable_behavior) return;
+              // Leaving HIDE: buttons hidden on the current page must be shown again
+              // by the refresh that follows, which is not a page entry.
+              nspanel_easy::unavailable_unhide_pending =
+                  (nspanel_easy::unavailable_behavior == nspanel_easy::UnavailableBehavior::HIDE);
+              nspanel_easy::unavailable_behavior = requested;
+
+              // Subscription renders happen on-device and only on state changes, so
+              // a button already rendered under the previous behaviour (including a
+              // hidden one) would keep that appearance until its entity changed.
+              // The setting also arrives after the first renders at boot. Replaying
+              // the stored states applies the new behaviour immediately.
+              // Blueprint-driven buttons are re-rendered by the blueprint's refresh
+              // of the current page, which reads the current setting; leaving HIDE
+              // is covered by unavailable_unhide_pending above.
+              #ifdef NSPANEL_EASY_SUBSCRIBE
+              nspanel_easy::sub_render_all();
+              #endif  // NSPANEL_EASY_SUBSCRIBE
+            }  // if (component == "unavailable_behavior")
+            return;
+          }  // if (page == "mem")
           if (page.empty()) {
             disp1->set_component_value(component.c_str(), val);
             return;
@@ -350,18 +509,17 @@ script:
                                                                               extractNextionComponent(component, page);
           const std::string component_page = nextion_component.page;
           const char* target_id = nextion_component.component_id;
-          const bool is_home_page = (component_page == "home");
+          const bool target_is_home_page = (component_page == "home");
           const bool is_current_page = (component_page == current_page->state);
 
-          // Always update the home page persistent visibility variable,
-          // regardless of which page is currently active
-          if (is_home_page &&
-              strcmp(target_id, "indr_temp_icon") != 0 &&
-              strcmp(target_id, "value01_icon")   != 0 &&
-              strcmp(target_id, "value02_icon")   != 0 &&
-              strcmp(target_id, "value03_icon")   != 0 &&
-              strcmp(target_id, "value04_icon")   != 0)
-            disp1->send_command_printf("vis_%s=%" PRIu8, target_id, (uint8_t)visible);
+          // Nextion does not retain vis across page loads, so home page
+          // visibility is mirrored into the vis_home bitmask, which the page's
+          // Preinitialize event walks on entry. Companion components (*_icon)
+          // follow their parent and have no bit of their own, so home_vis_set()
+          // simply finds no match for them.
+          if (target_is_home_page) {
+            home_vis_set(target_id, visible);
+          }
 
           // Apply the vis command only when the target page is currently visible
           if (page.empty() || is_current_page) {
@@ -369,7 +527,7 @@ script:
             return;
           }
 
-          if (!is_home_page)
+          if (!target_is_home_page)
             ESP_LOGW("${TAG_API}", "Not the current page (%s vs %s)", page.c_str(), current_page->state.c_str());
 
   - id: action_icon
@@ -381,8 +539,8 @@ script:
       icon: string          # The icon code
       icon_color: int32_t   # -1 if no color should be set, otherwise the decimal RGB565 color
       visible: bool         # Set to true to show the component, or false to hide it.
-      is_home_page: bool
-      is_current_page: bool
+      target_is_home_page: bool
+      target_is_current_page: bool
     then:
       - lambda: |-
           if (page == "chips") return;  // This is handled elsewhere
@@ -395,10 +553,9 @@ script:
           const char* target_id;
           char full_id[30];  // 14 + 1 (dot) + 14 + 1 (null) = 30
 
-          if (is_current_page) {
+          if (target_is_current_page) {
             // Use short format for current page: "id"
             target_id = component.component_id;
-            action_component_visibility->execute(component.page, component.component_id, visible);
           } else {
             // Use full format for global components: "page.id"
             snprintf(full_id, sizeof(full_id), "%s.%s", component.page, component.component_id);
@@ -412,6 +569,25 @@ script:
           if (icon_color >= 0) {
             disp1->set_component_font_color(target_id, static_cast<uint16_t>(icon_color));
           }
+
+          // Visibility is handled unconditionally: action_component_visibility
+          // writes the persistent vis_* variable for home page targets even when
+          // another page is showing, and applies the live vis command only when
+          // the target page is the current one.
+          action_component_visibility->execute(component.page, component.component_id, visible);
+
+  - id: api_unavailable_feedback  # Something requiring Home Assistant was used while it is not connected
+    mode: restart
+    then:
+      # Extended by:
+      # - hw_buzzer
+      # - hw_wifi
+      - lambda: |-
+          ESP_LOGD("${TAG_API}", "Home Assistant unavailable feedback on page '%s'", page_names[current_page_id]);
+          // The home page shows the connection icon, which explains the refusal (see hw_wifi)
+          if (current_page_id == get_page_id("home")) return;
+          // Leave any other page that cannot work without Home Assistant
+          if (!is_page_offline_capable(current_page_id)) goto_page->execute(home_page_id);
 
   - id: !extend dump_config
     then:
@@ -443,10 +619,6 @@ script:
           });
           ESP_LOGV("${TAG_API}", "'button_click' event sent");
 
-  - id: !extend page_home
-    then:
-      - script.execute: update_flag_api_ready
-
   - id: !extend stop_all
     then:
       - lambda: |-
@@ -455,34 +627,67 @@ script:
           action_component_text_list->stop();
           action_component_val->stop();
           action_component_visibility->stop();
+          api_stale_changed->stop();
+          api_stale_timer->stop();
+          api_unavailable_feedback->stop();
           ha_button->stop();
           update_flag_api_ready->stop();
 
+  ##### Home Assistant values on display became stale, or fresh again (see api_stale) #####
+  - id: api_stale_changed
+    mode: restart
+    then:  # Modules showing Home Assistant values extend this and read api_stale
+
+  ##### Grace period before the values on display are indicated as stale #####
+  - id: api_stale_timer
+    mode: single
+    then:
+      - delay: ${api_stale_grace_period}
+      - lambda: |-
+          if (api_server->is_connected_with_state_subscription()) return;
+          ESP_LOGW("${TAG_API}", "Home Assistant unavailable for ${api_stale_grace_period}: values are stale");
+          api_stale = true;
+          api_stale_changed->execute();
+
+  # Evaluated on API connect/disconnect and on every watchdog round
   - id: update_flag_api_ready
     then:
       - lambda: |-
           disp1->send_command_printf("api=%i", api_server->is_connected_with_state_subscription() ? 1 : 0);
+
+          if (api_server->is_connected_with_state_subscription()) {
+            api_stale_timer->stop();
+            if (api_stale) {
+              // The values are stale from the start (see api_stale), so the first connection also lands here.
+              // Its time tells how long the start took, which the log over the network cannot show.
+              static bool connected_once = false;
+              if (connected_once) {
+                ESP_LOGI("${TAG_API}", "Home Assistant is back: values are fresh");
+              } else {
+                connected_once = true;
+                ESP_LOGI("${TAG_API}", "Home Assistant connected %.1fs after the start", millis() / 1000.0f);
+              }  // if (connected_once)
+              api_stale = false;
+              api_stale_changed->execute();
+            }  // if (api_stale)
+            return;
+          }  // if (api_server->is_connected_with_state_subscription())
+
+          // Disconnected: start the grace period once, without restarting it on every watchdog round
+          if (!api_stale && !api_stale_timer->is_running()) {
+            api_stale_timer->execute();
+          }  // if (!api_stale && !api_stale_timer->is_running())
 
   - id: !extend watchdog_round
     then:
       - lambda: |-
           update_flag_api_ready->execute();
 
-          #ifdef NSPANEL_EASY_ADDON_CLIMATE_BASE
-          const bool climate_offline_safe = (current_page_id == get_page_id("climate") && climate_embedded_visible);
-          #else  // NSPANEL_EASY_ADDON_CLIMATE_BASE
-          constexpr bool climate_offline_safe = false;
-          #endif  // NSPANEL_EASY_ADDON_CLIMATE_BASE
-
           if (!api_server->is_connected_with_state_subscription() &&
-              current_page_id != get_page_id("boot")        &&
-              current_page_id != get_page_id("confirm")     &&
-              current_page_id != get_page_id("home")        &&
-              current_page_id != get_page_id("qrcode")      &&
-              current_page_id != get_page_id("screensaver") &&
-              current_page_id != get_page_id("settings")    &&
-              !climate_offline_safe) {
+              !is_page_offline_capable(current_page_id)) {
             ESP_LOGW("${TAG_API}", "API disconnected. Falling back to Home page.");
-            goto_page->execute(get_page_id("home"));
+            // Not a user action: a dimmed display stays dimmed (#656)
+            brightness_auto_hold_arm(static_cast<uint8_t>(display_brightness->state));
+            goto_page->execute(home_page_id);
           }
 ...

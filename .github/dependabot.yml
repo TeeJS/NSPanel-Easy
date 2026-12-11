@@ -6,7 +6,7 @@
 #
 # Ecosystems covered:
 #   - github-actions : all GitHub Actions used across workflows
-#   - pip            : Python tooling (requires .github/requirements.txt)
+#   - pip            : Python tooling (.github/requirements*.txt)
 #
 # Documentation:
 #   https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
@@ -30,9 +30,13 @@ updates:
   #   - RafikFarhad/*      (clang-format-github-action)
   #   - mikefarah/*        (yq in versioning)
   #   - softprops/*        (action-gh-release in versioning)
+  #   - anthropics/*       (claude-code-action in claude_issue_*, pinned to a commit)
+  #   - actions/*-pages    (configure-pages, upload-pages-artifact, deploy-pages in docs)
   # ---------------------------------------------------------------------------
   - package-ecosystem: "github-actions"
     directory: "/"
+    # PRs into main trigger a release; dev batches them with the next one
+    target-branch: "dev"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -71,17 +75,25 @@ updates:
       actions-builders:
         patterns:
           - "esphome/*"
+      # AI agent used by the issue workflows
+      actions-ai:
+        patterns:
+          - "anthropics/*"
 
   # ---------------------------------------------------------------------------
   # Python (pip)
   # Tracks pinned Python tooling versions.
-  # Requires a .github/requirements.txt file to be effective.
+  # Covers every requirements*.txt file in /.github (requirements.txt,
+  # requirements-clang-format.txt, requirements-docs.txt and
+  # requirements-esp-idf-size.txt).
   #
   # ESPHome is intentionally excluded: latest/dev tracks are resolved
   # dynamically in the workflow and should not be pinned here.
   # ---------------------------------------------------------------------------
   - package-ecosystem: "pip"
     directory: "/.github"
+    # PRs into main trigger a release; dev batches them with the next one
+    target-branch: "dev"
     schedule:
       interval: "weekly"
       day: "monday"

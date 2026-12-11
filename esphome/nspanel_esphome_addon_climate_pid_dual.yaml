@@ -1,0 +1,247 @@
+#####################################################################################################
+#####                 NSPanel Easy - https://github.com/edwardtfn/NSPanel-Easy                  #####
+#####################################################################################################
+##### ESPHome Add-on for Climate control - PID Dual (two setpoints, heat and cool)              #####
+##### PLEASE only make changes if it is necessary and also the required knowledge is available. #####
+##### For normal use with the Blueprint, no changes are necessary.                              #####
+#####################################################################################################
+##### PI/PWM control for slow systems such as underfloor heating, replacing the two-point       #####
+##### control of the dual add-on.                                                               #####
+##### - thermostat_embedded keeps holding setpoints and mode for display, chip and Blueprint,   #####
+#####   but only switches the dummy relay 0.                                                    #####
+##### - Two internal PID controllers do the actual control: target_temperature_low -> heat,     #####
+#####   target_temperature_high -> cool. The mode (off/heat/cool/heat_cool) is copied as well.  #####
+##### - The relays are modulated by the PWM cycle of the PID base.                             #####
+#####################################################################################################
+##### ATTENTION: Do NOT combine with climate_heat, climate_cool, climate_dual,                  #####
+##### climate_pid_single or climate_backup. The climate base is included by this file.          #####
+#####################################################################################################
+---
+esphome:
+  build_flags:
+    - -D NSPANEL_EASY_ADDON_CLIMATE_DUAL  # Dual setpoint UI on the display, as with the dual add-on
+
+climate:
+  # Thermostat facade: holds setpoints and mode, deadband/overrun only drive the activity display
+  - id: !extend thermostat_embedded
+    heat_cool_mode: true  # Required for the HEAT_COOL mode, used by the "Home" preset
+    min_cooling_off_time: 1s
+    min_heating_off_time: 1s
+    min_cooling_run_time: 1s
+    min_heating_run_time: 1s
+    cool_deadband: ${cool_deadband} ${temp_units}
+    cool_overrun: ${cool_overrun} ${temp_units}
+    heat_deadband: ${heat_deadband} ${temp_units}
+    heat_overrun: ${heat_overrun} ${temp_units}
+    cool_action:
+      - switch.turn_on: relay_0   # Dummy, the relays are driven by the PID controllers
+    heat_action:
+      - switch.turn_on: relay_0   # Dummy
+    idle_action:
+      - switch.turn_off: relay_0  # Dummy
+    preset:
+      - name: "Off"
+        default_target_temperature_high: ${target_high} ${temp_units}
+        default_target_temperature_low: ${target_low} ${temp_units}
+        mode: "off"
+      - name: Home
+        default_target_temperature_high: ${target_high} ${temp_units}
+        default_target_temperature_low: ${target_low} ${temp_units}
+        mode: "heat_cool"
+
+globals:
+  # Demands of the controllers (0..1) before the heat/cool interlock in pid_dual_outputs
+  - id: pid_heat_demand
+    type: float
+    restore_value: false
+    initial_value: '0.0f'  # Must be quoted: ESPHome expects the C++ initializer as a string
+  - id: pid_cool_demand
+    type: float
+    restore_value: false
+    initial_value: '0.0f'  # Must be quoted: ESPHome expects the C++ initializer as a string
+
+output:
+  # The controllers write their demand here; pid_dual_outputs decides which relay may run
+  - platform: template
+    id: pid_heat_out
+    type: float
+    write_action:
+      - lambda: |-
+          id(pid_heat_demand) = state;
+          pid_dual_outputs->execute();
+
+  - platform: template
+    id: pid_cool_out
+    type: float
+    write_action:
+      - lambda: |-
+          id(pid_cool_demand) = state;
+          pid_dual_outputs->execute();
+
+
+script:
+  # Validates the relay selection at build time
+  - id: !extend dump_config
+    then:
+      - lambda: |-
+          static_assert((${heater_relay} == 1) or (${heater_relay} == 2), "heater_relay must be 1 or 2");
+          static_assert((${cooler_relay} == 1) or (${cooler_relay} == 2), "cooler_relay must be 1 or 2");
+          static_assert(${heater_relay} != ${cooler_relay}, "heater_relay and cooler_relay must select different relays");
+
+  # Heat/cool interlock, applied on every controller sample: in heat_cool mode, a retained integral term
+  # can keep one controller demanding while the other one starts. Only one relay may run: the controller
+  # whose setpoint is exceeded more wins, the other one is set to 0.
+  - id: pid_dual_outputs
+    mode: queued
+    then:
+      - lambda: |-
+          float heat = id(pid_heat_demand);
+          float cool = id(pid_cool_demand);
+          if (heat > 0.0f && cool > 0.0f) {
+            const float temp = pid_temperature->state;
+            const float low = thermostat_embedded->target_temperature_low;
+            const float high = thermostat_embedded->target_temperature_high;
+            const bool cooling_wins = (std::isnan(temp) || std::isnan(low) || std::isnan(high))
+                                          ? (cool >= heat)
+                                          : ((temp - high) >= (low - temp));
+            ESP_LOGD("${TAG_ADDON_CLIMATE_PID}", "Heat and cool demanded at once: %s wins",
+                     cooling_wins ? "cooling" : "heating");
+            if (cooling_wins) {
+              heat = 0.0f;
+            } else {
+              cool = 0.0f;
+            }
+          }
+          // The arbitrated output is latched by the PWM cycle (pid_base) at the start of its next cycle
+          if (heat > 0.0f) {
+            nspanel_easy::pid_pwm_cycle.set_level(heat, nspanel_easy::PID_PWM_CHANNEL_HEAT);
+          } else if (cool > 0.0f) {
+            nspanel_easy::pid_pwm_cycle.set_level(cool, nspanel_easy::PID_PWM_CHANNEL_COOL);
+          } else {
+            nspanel_easy::pid_pwm_cycle.set_level(0.0f, nspanel_easy::PID_PWM_CHANNEL_NONE);
+          }  // if (heat > 0.0f)
+
+  # Drives the relays from the shared PWM cycle (pid_base), when its output changes.
+  # Interlock at the relay: the relay that stops is always switched off before the other one is switched on.
+  - id: pid_pwm_apply
+    mode: queued
+    then:
+      - lambda: |-
+          const bool on = nspanel_easy::pid_pwm_cycle.is_on();
+          const auto channel = nspanel_easy::pid_pwm_cycle.channel();
+          const bool heat = on && (channel == nspanel_easy::PID_PWM_CHANNEL_HEAT);
+          const bool cool = on && (channel == nspanel_easy::PID_PWM_CHANNEL_COOL);
+          if (!heat && relay_${heater_relay}->state) relay_${heater_relay}->turn_off();
+          if (!cool && relay_${cooler_relay}->state) relay_${cooler_relay}->turn_off();
+          if (heat && !relay_${heater_relay}->state) relay_${heater_relay}->turn_on();
+          if (cool && !relay_${cooler_relay}->state) relay_${cooler_relay}->turn_on();
+          // Activity shown on the display follows the channel of the current cycle, not the facade's hysteresis
+          static nspanel_easy::PidPwmChannel last_channel = nspanel_easy::PID_PWM_CHANNEL_NONE;
+          if (channel != last_channel) {
+            last_channel = channel;
+            if (id(is_embedded_thermostat)) update_climate_chip->execute();
+          }
+
+  ###################################################################################################
+  ##### Display: replaces the action source of the climate chip. The base takes the action from #####
+  ##### the thermostat facade, whose hysteresis does not drive the relays here. Here it comes    #####
+  ##### from the channel of the current PWM cycle instead; the base's render_climate_chip draws #####
+  ##### the chip and the climate page icon.                                                     #####
+  ###################################################################################################
+  - id: !remove update_climate_chip
+
+  - id: update_climate_chip
+    mode: single
+    then:
+      - lambda: |-
+          const uint8_t mode = static_cast<uint8_t>(thermostat_embedded->mode);
+          uint8_t action = nspanel_easy::CLIMATE_ACTION_OFF;
+          if (thermostat_embedded->mode != climate::CLIMATE_MODE_OFF) {
+            const auto channel = nspanel_easy::pid_pwm_cycle.channel();
+            if (channel == nspanel_easy::PID_PWM_CHANNEL_HEAT) {
+              action = nspanel_easy::CLIMATE_ACTION_HEATING;
+            } else if (channel == nspanel_easy::PID_PWM_CHANNEL_COOL) {
+              action = nspanel_easy::CLIMATE_ACTION_COOLING;
+            } else {
+              action = nspanel_easy::CLIMATE_ACTION_IDLE;
+            }
+          }
+          render_climate_chip->execute(action, mode);
+
+number:
+interval:
+  # Copies mode and setpoints from the thermostat facade to the controllers.
+  # Change detection avoids needless state publishes. All values are °C internally.
+  - interval: ${pid_sync_interval}s
+    then:
+      - lambda: |-
+          static float last_heat_target = NAN;
+          static float last_cool_target = NAN;
+          static int   last_mode = -1;
+
+          const auto mode = thermostat_embedded->mode;
+          const float t_low  = thermostat_embedded->target_temperature_low;
+          const float t_high = thermostat_embedded->target_temperature_high;
+
+          const bool heat_enabled = (mode == climate::CLIMATE_MODE_HEAT ||
+                                     mode == climate::CLIMATE_MODE_HEAT_COOL);
+          const bool cool_enabled = (mode == climate::CLIMATE_MODE_COOL ||
+                                     mode == climate::CLIMATE_MODE_HEAT_COOL);
+
+          const bool mode_changed = (int(mode) != last_mode);
+          const bool heat_changed = mode_changed ||
+              (heat_enabled && (isnan(last_heat_target) || fabsf(t_low - last_heat_target) > 0.01f));
+          const bool cool_changed = mode_changed ||
+              (cool_enabled && (isnan(last_cool_target) || fabsf(t_high - last_cool_target) > 0.01f));
+
+          if (heat_changed) {
+            if (heat_enabled && isnan(t_low)) {
+              ESP_LOGW("${TAG_ADDON_CLIMATE_PID}", "Heat setpoint is NAN - sync skipped");
+            } else {
+              ESP_LOGD("${TAG_ADDON_CLIMATE_PID}", "Sync PID heat: enabled=%s target=%.2f°C",
+                       YESNO(heat_enabled), t_low);
+              auto call = pid_heat_embedded->make_call();
+              if (heat_enabled) {
+                call.set_mode(climate::CLIMATE_MODE_HEAT);
+                call.set_target_temperature(t_low);
+              } else {
+                call.set_mode(climate::CLIMATE_MODE_OFF);
+              }
+              call.perform();
+              last_heat_target = t_low;
+            }
+          }
+
+          if (cool_changed) {
+            if (cool_enabled && isnan(t_high)) {
+              ESP_LOGW("${TAG_ADDON_CLIMATE_PID}", "Cool setpoint is NAN - sync skipped");
+            } else {
+              ESP_LOGD("${TAG_ADDON_CLIMATE_PID}", "Sync PID cool: enabled=%s target=%.2f°C",
+                       YESNO(cool_enabled), t_high);
+              auto call = pid_cool_embedded->make_call();
+              if (cool_enabled) {
+                call.set_mode(climate::CLIMATE_MODE_COOL);
+                call.set_target_temperature(t_high);
+              } else {
+                call.set_mode(climate::CLIMATE_MODE_OFF);
+              }
+              call.perform();
+              last_cool_target = t_high;
+            }
+          }
+
+          // A mode change applies right away: the relay of a controller switched off stops without waiting for the end of the cycle
+          if (mode_changed) {
+            const auto channel = nspanel_easy::pid_pwm_cycle.channel();
+            if ((channel == nspanel_easy::PID_PWM_CHANNEL_HEAT && !heat_enabled) ||
+                (channel == nspanel_easy::PID_PWM_CHANNEL_COOL && !cool_enabled)) {
+              nspanel_easy::pid_pwm_cycle.force_level(0.0f, nspanel_easy::PID_PWM_CHANNEL_NONE);
+            }
+          }  // if (mode_changed)
+
+          last_mode = int(mode);
+      - script.execute: pid_integral_track
+
+packages:
+  climate_pid_base_package: !include nspanel_esphome_addon_climate_pid_base.yaml
+...

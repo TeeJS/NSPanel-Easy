@@ -1,0 +1,218 @@
+---
+name: PR metrics comments
+
+# Posts CI metrics of a PR as comments, one per report, updated on every run instead of adding new ones:
+# - Blueprint metrics, from validate_blueprint.yml
+# - RAM and flash usage of the ESPHome builds (ESPHome latest), from esphome_build.yml, with the changes against the
+#   sizes of the PR's target branch (esphome_build_sizes/<branch>.json on the metrics branch)
+#
+# It runs on workflow_run, so its token can write to PRs from forks too. It never checks out or runs code from the PR
+# (only the scripts of the default branch): the artifacts of the triggering run are untrusted data, and the
+# PR number from the artifact is only used when that PR's head is the commit of the triggering run.
+# Note: workflow_run only uses the version of this file on the default branch.
+
+# yamllint disable-line rule:truthy
+on:
+  workflow_run:
+    workflows: ["Validate Blueprint YAML", "Build ESPHome"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  # Serialize per report and PR branch, so two runs cannot both create a comment
+  group: >-
+    pr-metrics-comment-${{ github.event.workflow_run.workflow_id }}-${{
+    github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  # ===========================================================================
+  # Blueprint metrics
+  # ===========================================================================
+  blueprint:
+    name: Blueprint metrics
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.name == 'Validate Blueprint YAML'
+      && github.event.workflow_run.event == 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      # Default branch only, never the PR
+      - name: Checkout scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download metrics
+        id: download
+        uses: actions/download-artifact@v8
+        # No artifact when the run was cancelled before it was uploaded
+        continue-on-error: true
+        with:
+          name: blueprint-metrics
+          path: ${{ runner.temp }}/metrics
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update the comment
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          METRICS_DIR: ${{ runner.temp }}/metrics
+        run: |
+          body_file="$RUNNER_TEMP/comment_body.md"
+          update_args=()
+          blueprint_changed="$(head -c 8 "$METRICS_DIR/blueprint_changed" 2>/dev/null | tr -cd 'a-z')"
+          if [[ "$blueprint_changed" == "true" && -f "$METRICS_DIR/report.md" ]]; then
+            {
+              # First section (the metrics table) visible, the other sections collapsed
+              head -c 60000 "$METRICS_DIR/report.md" | awk '
+                /^### / { sections++ }
+                sections == 2 && !opened { print "<details><summary>More Blueprint metrics</summary>\n"; opened = 1 }
+                { print }
+                END { if (opened) print "\n</details>" }'
+              echo
+              echo "Commit ${HEAD_SHA:0:7}. This comment is updated on every push."
+            } > "$body_file"
+          else
+            # A PR that no longer changes the Blueprint: update an existing comment, never create one
+            {
+              echo "### Blueprint metrics"
+              echo
+              echo "Commit ${HEAD_SHA:0:7} no longer changes the Blueprint."
+            } > "$body_file"
+            update_args=(--update-only)
+          fi  # if the Blueprint changed
+          python3 .github/scripts/upsert_pr_comment.py --pr-number-file "$METRICS_DIR/pr_number" \
+            --marker blueprint-metrics --body-file "$body_file" "${update_args[@]}"
+
+  # ===========================================================================
+  # ESPHome build sizes
+  # ===========================================================================
+  esphome:
+    name: ESPHome build sizes
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.name == 'Build ESPHome'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion != 'cancelled'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      # Default branch only, never the PR
+      - name: Checkout scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download PR data
+        id: download
+        uses: actions/download-artifact@v8
+        # No artifact when the run was cancelled before it was uploaded
+        continue-on-error: true
+        with:
+          name: esphome-build-pr
+          path: ${{ runner.temp }}/pr
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      # The sizes each build with ESPHome latest measured from its own output (esphome_size_guard.py).
+      # They used to be read from the job logs, whose download failed for the jobs of the triggering run (#763).
+      - name: Download build sizes
+        id: sizes
+        if: steps.download.outcome == 'success'
+        uses: actions/download-artifact@v8
+        # No artifacts when no build reached its size check
+        continue-on-error: true
+        with:
+          pattern: esphome-build-size-*
+          path: ${{ runner.temp }}/sizes
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      # The sizes of the PR's target branch, kept on the metrics branch: dev's by esphome_build.yml ("Save build
+      # sizes"), main's copied from dev's by versioning.yml at each release. Read from the metrics branch (trusted),
+      # never from the PR. The PR number comes from the artifact (untrusted), so only its digits are used;
+      # upsert_pr_comment.py checks the PR's head below.
+      # Without the file for the target branch (404), the report says there are no sizes to compare with yet. Any
+      # other error is a warning, and the report shows the sizes without changes.
+      - name: Download the sizes of the target branch
+        id: baseline
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr_number="$(head -c 16 "$RUNNER_TEMP/pr/pr_number" | tr -cd '0-9')"
+          if [[ -z "$pr_number" ]] || ! base_ref="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq '.base.ref')"; then
+            echo "::warning title=Build sizes::Could not read the target branch of the PR: sizes shown without changes"
+            exit 1
+          fi  # if no target branch
+          echo "branch=${base_ref}" >> "$GITHUB_OUTPUT"
+          # Only dev and main have sizes; any other target branch gets a 404
+          sizes_file="esphome_build_sizes/$(printf '%s' "$base_ref" | tr -cd 'A-Za-z0-9._-').json"
+          if gh api --method GET "repos/$GITHUB_REPOSITORY/contents/${sizes_file}" \
+              -f ref=metrics -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/baseline.json" \
+              2> "$RUNNER_TEMP/baseline_error.txt"; then
+            echo "file=$RUNNER_TEMP/baseline.json" >> "$GITHUB_OUTPUT"
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/baseline_error.txt"; then
+            echo "No sizes of ${base_ref} yet"
+            echo "file=$RUNNER_TEMP/no_baseline.json" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/baseline_error.txt"
+            echo "::warning title=Build sizes::Could not read the sizes of ${base_ref}: sizes shown without changes"
+            exit 1
+          fi  # if the file was read
+
+      # Only the builds with ESPHome latest: the jobs that built (succeeded or failed), with the sizes they uploaded
+      - name: Collect build sizes
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          BASELINE_FILE: ${{ steps.baseline.outputs.file }}
+          BASELINE_BRANCH: ${{ steps.baseline.outputs.branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sizes"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[]
+              | select((.name | endswith("(latest)")) and (.conclusion == "success" or .conclusion == "failure"))
+              | [.conclusion, .name] | @tsv' > "$RUNNER_TEMP/jobs.tsv"
+          # No changes shown when the sizes of the target branch could not be read
+          baseline_args=()
+          if [[ -n "$BASELINE_FILE" ]]; then
+            baseline_args=(--baseline "$BASELINE_FILE" --baseline-branch "$BASELINE_BRANCH")
+          fi  # if a baseline
+          python3 .github/scripts/esphome_size_report.py "$RUNNER_TEMP/jobs.tsv" "$RUNNER_TEMP/sizes" \
+            "${baseline_args[@]}" --output "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update the comment
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          body_file="$RUNNER_TEMP/comment_body.md"
+          update_args=()
+          # Without builds (no relevant changes): update an existing comment, never create one
+          if [[ ! -s "$RUNNER_TEMP/jobs.tsv" ]]; then
+            update_args=(--update-only)
+          fi  # if no build ran
+          {
+            cat "$RUNNER_TEMP/report.md"
+            echo
+            echo "Commit ${HEAD_SHA:0:7}. This comment is updated on every push."
+          } > "$body_file"
+          python3 .github/scripts/upsert_pr_comment.py --pr-number-file "$RUNNER_TEMP/pr/pr_number" \
+            --marker esphome-build-sizes --body-file "$body_file" "${update_args[@]}"
+...
