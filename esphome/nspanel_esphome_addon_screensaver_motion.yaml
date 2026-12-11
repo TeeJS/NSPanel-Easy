@@ -88,7 +88,7 @@ interval:
           if (system_flags.display_start_hold) return;  // The start screen keeps its own settings
           if (current_page_id != get_page_id("screensaver")) return;
           if (!id(screensaver_display_time)) return;
-          if (id(screensaver_color_mode)->state != "${SS_MODE_CYCLE}") return;
+          if (id(screensaver_color_mode)->current_option() != "${SS_MODE_CYCLE}") return;
 
           const float cspeed = id(screensaver_color_speed)->state;  // 1..100
           id(ss_hue) += cspeed * 0.12f;                             // deg per 200 ms tick
