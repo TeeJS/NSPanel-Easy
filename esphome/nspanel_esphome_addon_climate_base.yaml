@@ -33,22 +33,27 @@ substitutions:
   TAG_ADDON_CLIMATE: nspanel.addon.climate
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_ADDON_CLIMATE_BASE
+  build_flags:
+    - -D NSPANEL_EASY_ADDON_CLIMATE_BASE
 
 climate:
   - platform: thermostat
     name: Thermostat
     id: thermostat_embedded
-    sensor: temp_nspanel
+    sensor: thermostat_temperature
     min_idle_time: ${min_idle_time}s
     visual:
       min_temperature: ${temp_min} ${temp_units}
       max_temperature: ${temp_max} ${temp_units}
+      # The steps are written without a unit on purpose, so they are stored in the unit of `temp_units`.
+      # Home Assistant applies the step in its own unit without converting it, and the climate page uses it as is.
+      # With a unit, ESPHome 2026.11+ converts a °F step into °C (1 °F becomes 0.556, which Home Assistant rounds
+      # to 0.6 and applies as °F). See https://github.com/edwardtfn/NSPanel-Easy/issues/646
+      # If Home Assistant starts converting the step (https://github.com/home-assistant/core/issues/190241),
+      # this must be reverted to steps with `${temp_units}`, and the climate page must convert it again.
       temperature_step:
-        target_temperature: ${1 if TEMP_UNIT_IS_FAHRENHEIT else 0.5} ${temp_units}
-        current_temperature: ${1 if TEMP_UNIT_IS_FAHRENHEIT else 0.1} ${temp_units}
+        target_temperature: ${1 if TEMP_UNIT_IS_FAHRENHEIT else 0.5}
+        current_temperature: ${1 if TEMP_UNIT_IS_FAHRENHEIT else 0.1}
     default_preset: "Off"
     on_boot_restore_from: memory
     startup_delay: true
@@ -83,6 +88,13 @@ switch:
     optimistic: true
 
 script:
+  - id: !extend boot_early_routines
+    then:
+      - lambda: |-
+          #ifdef NSPANEL_EASY_SUBSCRIBE
+          temp_reference_changed = []() { thermostat_temperature->update(); };
+          #endif  // NSPANEL_EASY_SUBSCRIBE
+
   - id: !extend action_component_text
     then:
       - lambda: |-
@@ -224,13 +236,14 @@ script:
           if (current_page_id != get_page_id("climate")) return;
 
           // Extract temperature values (static since they don't change during runtime)
+          // The step is already in the unit of `temp_units` (see `visual: temperature_step` above), so it is used
+          // as is. The minimum and maximum are stored by ESPHome in °C, so they are converted on °F builds.
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "Extracted temperature values:");
+          static const float temp_step =   traits.get_visual_target_temperature_step();
           #if NSPANEL_EASY_HW_TEMPERATURE_IS_FAHRENHEIT
-          static const float temp_step =   traits.get_visual_target_temperature_step() * 1.8f;
           static const float temp_offset = celsius_to_fahrenheit(traits.get_visual_min_temperature());
           static const float temp_max =    celsius_to_fahrenheit(traits.get_visual_max_temperature());
           #else  // Celsius
-          static const float temp_step =   traits.get_visual_target_temperature_step();
           static const float temp_offset = traits.get_visual_min_temperature();
           static const float temp_max =    traits.get_visual_max_temperature();
           #endif  // NSPANEL_EASY_HW_TEMPERATURE_IS_FAHRENHEIT
@@ -241,10 +254,29 @@ script:
           if (current_page_id != get_page_id("climate")) return;
 
           // Calculate static values
+          // Values are handled in tenths, as sent to the display. With a whole-number step, the minimum is
+          // rounded up to a multiple of the step (as the Blueprint does for Home Assistant climates), so every
+          // slider value is a whole number, shown without decimals both while sliding and after release.
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "Calculated static values:");
-          const uint16_t total_steps = static_cast<uint16_t>(std::round((temp_max - temp_offset) / temp_step));
+          static const int32_t temp_step_tenths = static_cast<int32_t>(std::lround(temp_step * 10.0f));
+          static const int32_t temp_max_tenths = static_cast<int32_t>(std::lround(temp_max * 10.0f));
+          static const int32_t temp_offset_tenths_raw = static_cast<int32_t>(std::lround(temp_offset * 10.0f));
+          static const int32_t temp_offset_remainder =
+              (temp_step_tenths > 0)
+                  ? ((temp_offset_tenths_raw % temp_step_tenths) + temp_step_tenths) % temp_step_tenths
+                  : 0;
+          static const int32_t temp_offset_tenths =
+              (temp_step_tenths > 0 && temp_step_tenths % 10 == 0 && temp_offset_remainder != 0)
+                  ? temp_offset_tenths_raw + temp_step_tenths - temp_offset_remainder
+                  : temp_offset_tenths_raw;
+          const uint16_t total_steps =
+              (temp_step_tenths > 0 && temp_max_tenths >= temp_offset_tenths)
+                  ? static_cast<uint16_t>((temp_max_tenths - temp_offset_tenths) / temp_step_tenths)
+                  : 0;
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "  temp_step: %f${temp_units}", temp_step);
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "  temp_offset: %f${temp_units}", temp_offset);
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  temp_step_tenths: %" PRId32, temp_step_tenths);
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  temp_offset_tenths: %" PRId32, temp_offset_tenths);
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "  total_steps: %i", total_steps);
 
           if (current_page_id != get_page_id("climate")) return;
@@ -281,6 +313,36 @@ script:
           // Set vars for set_climate
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "Set vars for set_climate");
 
+          #ifdef NSPANEL_EASY_ADDON_CLIMATE_DUAL
+          // Only the setpoints the current mode regulates on are shown, so the +/- buttons act on the right one:
+          // heat uses the low setpoint and cool the high one. Other modes keep both setpoints.
+          // -999 hides a setpoint on the page (see set_climate).
+          bool show_target_low = true;
+          bool show_target_high = true;
+          switch (thermostat_embedded->mode) {
+            case climate::CLIMATE_MODE_HEAT:
+              show_target_high = false;
+              break;
+            case climate::CLIMATE_MODE_COOL:
+              show_target_low = false;
+              break;
+            case climate::CLIMATE_MODE_OFF:
+            case climate::CLIMATE_MODE_HEAT_COOL:
+            case climate::CLIMATE_MODE_AUTO:
+            case climate::CLIMATE_MODE_FAN_ONLY:
+            case climate::CLIMATE_MODE_DRY:
+              break;
+            default:
+              ESP_LOGW("${TAG_ADDON_CLIMATE}", "Unexpected climate mode: %u",
+                                                static_cast<uint8_t>(thermostat_embedded->mode));
+              break;
+          }  // switch (thermostat_embedded->mode)
+          const float target_low_shown = show_target_low ? temp_target_low : -999.0f;
+          const float target_high_shown = show_target_high ? temp_target_high : -999.0f;
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  show_target_low: %s", YESNO(show_target_low));
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  show_target_high: %s", YESNO(show_target_high));
+          #endif  // NSPANEL_EASY_ADDON_CLIMATE_DUAL
+
           if (current_page_id != get_page_id("climate")) return;
 
           // Execute set_climate
@@ -290,16 +352,16 @@ script:
             0,                            // supported_features
             #ifdef NSPANEL_EASY_ADDON_CLIMATE_DUAL
             -999.0f,                      // temp_target
-            temp_target_high,             // temp_target_high
-            temp_target_low,              // temp_target_low
+            target_high_shown,            // temp_target_high
+            target_low_shown,             // temp_target_low
             #else
             temp_target,                  // temp_target
             -999.0f,                      // temp_target_high
             -999.0f,                      // temp_target_low
             #endif  // NSPANEL_EASY_ADDON_CLIMATE_DUAL
-            int(roundf(temp_step*10)),    // temp_step
+            temp_step_tenths,             // temp_step
             total_steps,                  // total_steps
-            int(roundf(temp_offset*10)),  // temp_offset
+            temp_offset_tenths,           // temp_offset
             ""                            // climate_icon
           );
 
@@ -307,78 +369,165 @@ script:
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "Call update_climate_chip");
           update_climate_chip->execute();
 
-          // Update buttons bar
-          // Hide not supported hotspots
-          ESP_LOGV("${TAG_ADDON_CLIMATE}", "Update buttons bar");
+          // Update HVAC mode buttons
+          // Show only the modes the thermostat supports, from its traits
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "Update HVAC mode buttons");
+          for (const ClimateModeButton &button : CLIMATE_MODE_BUTTONS) {
+            const climate::ClimateMode mode = static_cast<climate::ClimateMode>(button.mode);
+            if (traits.supports_mode(mode)) {
+              disp1->show_component(button.name);
+              disp1->set_component_font_color(button.font_color_path, (thermostat_embedded->mode == mode)
+                                                                          ? button.color_active
+                                                                          : button.color_inactive);
+            } else {
+              disp1->hide_component(button.name);
+              disp1->set_component_font_color(button.font_color_path, Colors::RGB565_GRAY_DARK);
+            }  // if (traits.supports_mode(mode))
 
-          disp1->hide_component("button01");
-          disp1->set_component_font_color("climate.button01", static_cast<uint16_t>(Colors::RGB565_GRAY_DARK));
+            if (current_page_id != get_page_id("climate")) return;
+          }  // for (button : CLIMATE_MODE_BUTTONS)
 
-          #ifdef NSPANEL_EASY_ADDON_CLIMATE_DUAL
-          disp1->show_component("button02");
-          disp1->set_component_font_color("climate.button02", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_HEAT_COOL) ? Colors::RGB565_WHITE : Colors::RGB565_GRAY_LIGHT));
-          #else
-          disp1->hide_component("button02");
-          disp1->set_component_font_color("climate.button02", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_HEAT_COOL) ? Colors::RGB565_WHITE : Colors::RGB565_GRAY_DARK));
-          #endif  // NSPANEL_EASY_ADDON_CLIMATE_DUAL
+          // Preset mode button, only when the thermostat has presets to choose from.
+          // Its icon shows the active standard preset (generic icon for none or a custom preset),
+          // and its font color marks whether a preset is active.
+          if (traits.get_supports_presets() or !traits.get_supported_custom_presets().empty()) {
+            const char *preset_icon = climate_preset_icons[static_cast<uint8_t>(climate::CLIMATE_PRESET_NONE)];
+            bool preset_active = false;
+            if (thermostat_embedded->has_custom_preset()) {
+              preset_active = true;
+            } else if (thermostat_embedded->preset.has_value() and
+                       static_cast<uint8_t>(thermostat_embedded->preset.value()) < CLIMATE_PRESET_NAMES_COUNT) {
+              preset_icon = climate_preset_icons[static_cast<uint8_t>(thermostat_embedded->preset.value())];
+              preset_active = (thermostat_embedded->preset.value() != climate::CLIMATE_PRESET_NONE);
+            }  // if (thermostat_embedded->has_custom_preset())
+            ESP_LOGV("${TAG_ADDON_CLIMATE}", "  preset_active: %s", YESNO(preset_active));
+            disp1->set_component_text(hmi::climate::PRESET_BUTTON.name, preset_icon);
+            const optional<uint16_t> mode_color = climate_mode_active_color(
+                static_cast<nspanel_easy::ClimateMode>(thermostat_embedded->mode));
+            if (preset_active and mode_color.has_value()) {
+              // An active preset in the color of the active mode, as Home Assistant climates do (#876)
+              disp1->send_command_printf("climate.%s.pco=%" PRIu16, hmi::climate::PRESET_BUTTON.name,
+                                         mode_color.value());
+            } else {
+              // Theme colors from the display, so the button follows the light and dark themes
+              disp1->send_command_printf("climate.%s.pco=%s", hmi::climate::PRESET_BUTTON.name,
+                                         preset_active ? "color_pco_main" : "color_pco_secondary");
+            }  // if (active preset with a known mode)
+            disp1->show_component(hmi::climate::PRESET_BUTTON.name);
+          } else {
+            disp1->hide_component(hmi::climate::PRESET_BUTTON.name);
+          }  // if (traits.get_supports_presets() or !traits.get_supported_custom_presets().empty())
 
-          if (current_page_id != get_page_id("climate")) return;
+  # Opens the preset picker for the embedded thermostat.
+  # The options come from the thermostat traits, so this works with the API disconnected.
+  - id: !extend climate_preset_open  # Defined by page_climate
+    then:
+      - lambda: |-
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "Open the preset picker for the embedded thermostat");
+          if (!climate_embedded_visible) return;
 
-          #if defined(NSPANEL_EASY_ADDON_CLIMATE_HEAT) || defined(NSPANEL_EASY_ADDON_CLIMATE_DUAL)
-          disp1->show_component("button03");  // Heat
-          disp1->set_component_font_color("climate.button03", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_HEAT) ? Colors::RGB565_DEEP_ORANGE : Colors::RGB565_GRAY_LIGHT));
-          #else
-          disp1->hide_component("button03");  // Heat
-          disp1->set_component_font_color("climate.button03", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_HEAT) ? Colors::RGB565_DEEP_ORANGE : Colors::RGB565_GRAY_DARK));
-          #endif  // NSPANEL_EASY_ADDON_CLIMATE_HEAT || NSPANEL_EASY_ADDON_CLIMATE_DUAL
+          const ClimateTraits traits = thermostat_embedded->get_traits();
+          std::vector<std::string> options;
 
-          if (current_page_id != get_page_id("climate")) return;
+          // Standard presets first, in ESPHome's enum order
+          for (uint8_t i = 0; i < CLIMATE_PRESET_NAMES_COUNT; i++) {
+            if (traits.supports_preset(static_cast<climate::ClimatePreset>(i))) {
+              options.emplace_back(climate_preset_names[i]);
+            }
+          }  // for (uint8_t i = 0; i < CLIMATE_PRESET_NAMES_COUNT; i++)
 
-          #if defined(NSPANEL_EASY_ADDON_CLIMATE_COOL) || defined(NSPANEL_EASY_ADDON_CLIMATE_DUAL)
-          disp1->show_component("button04");  // Cool
-          disp1->set_component_font_color("climate.button04", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_COOL) ? Colors::RGB565_BLUE : Colors::RGB565_GRAY_LIGHT));
-          #else
-          disp1->hide_component("button04");  // Cool
-          disp1->set_component_font_color("climate.button04", static_cast<uint16_t>(
-            (thermostat_embedded->mode==climate::CLIMATE_MODE_COOL) ? Colors::RGB565_BLUE : Colors::RGB565_GRAY_DARK));
-          #endif  // NSPANEL_EASY_ADDON_CLIMATE_COOL || NSPANEL_EASY_ADDON_CLIMATE_DUAL
+          // Then the custom presets, in the order they are declared
+          for (const char *custom_preset : traits.get_supported_custom_presets()) {
+            options.emplace_back(custom_preset);
+          }  // for (const char *custom_preset : traits.get_supported_custom_presets())
 
-          if (current_page_id != get_page_id("climate")) return;
+          if (options.empty()) {
+            ESP_LOGW("${TAG_ADDON_CLIMATE}", "Embedded thermostat has no presets");
+            return;
+          }
 
-          disp1->hide_component("button05");
-          disp1->set_component_font_color("climate.button05", static_cast<uint16_t>(Colors::RGB565_GRAY_DARK));
+          // Current preset, by the same name it has in the options
+          std::string current;
+          if (thermostat_embedded->has_custom_preset()) {
+            current = thermostat_embedded->get_custom_preset().c_str();
+          } else if (thermostat_embedded->preset.has_value() and
+                     static_cast<uint8_t>(thermostat_embedded->preset.value()) < CLIMATE_PRESET_NAMES_COUNT) {
+            current = climate_preset_names[static_cast<uint8_t>(thermostat_embedded->preset.value())];
+          }  // if (thermostat_embedded->has_custom_preset())
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  current: %s", current.c_str());
 
-          if (current_page_id != get_page_id("climate")) return;
+          if (options.size() > POPUP_SELECT_MAX_OPTIONS) {
+            ESP_LOGW("${TAG_ADDON_CLIMATE}", "Embedded thermostat has %zu presets, picker supports %" PRIu8 "; truncating",
+                                              options.size(), POPUP_SELECT_MAX_OPTIONS);
+            // Keep the current preset in the list, as the Blueprint does for Home Assistant entities
+            const auto it = std::find(options.begin(), options.end(), current);
+            if (it != options.end() and std::distance(options.begin(), it) >= POPUP_SELECT_MAX_OPTIONS) {
+              std::rotate(options.begin(), it, it + 1);  // Move the current preset to the front
+            }  // if (it != options.end() and std::distance(options.begin(), it) >= POPUP_SELECT_MAX_OPTIONS)
+            options.resize(POPUP_SELECT_MAX_OPTIONS);
+          }  // if (options.size() > POPUP_SELECT_MAX_OPTIONS)
 
-          disp1->hide_component("button06");
-          disp1->set_component_font_color("climate.button06", static_cast<uint16_t>(Colors::RGB565_GRAY_DARK));
+          // Fill the picker cache, as the Blueprint does for Home Assistant entities
+          popup_select_cache_entity = "${CLIMATE_EMBEDDED_SENTINEL}";
+          popup_select_cache_context = CLIMATE_PRESET_MODE_CONTEXT;
+          popup_select_cache_mode = 0;  // Single selection
+          popup_select_cache_options = std::move(options);
+          popup_select_cache_mask = 0;
+          for (size_t i = 0; i < popup_select_cache_options.size(); ++i) {
+            if (popup_select_cache_options[i] == current) {
+              popup_select_cache_mask = (1u << i);
+              break;
+            }
+          }  // for (size_t i = 0; i < popup_select_cache_options.size(); ++i)
 
-          if (current_page_id != get_page_id("climate")) return;
+          popup_select_open->execute(
+            get_page_id("climate"),
+            std::string("${LOCALIZATION[LANG].climate.select_preset_mode}")
+          );
 
-          disp1->show_component("button07");  // Off
-          disp1->set_component_font_color("climate.button07", static_cast<uint16_t>(
-                                                                  (thermostat_embedded->mode==climate::CLIMATE_MODE_OFF)
-                                                                  ? Colors::RGB565_BLUE_INDIGO : Colors::RGB565_GRAY));
+  - id: !extend picker_selected  # Defined by page_popup_select
+    then:
+      - lambda: |-
+          if (context != CLIMATE_PRESET_MODE_CONTEXT) return;
+          if (entity != "${CLIMATE_EMBEDDED_SENTINEL}") return;  // Handled by page climate
+
+          if (mask == 0) {
+            // Keep the active preset when its option is tapped again
+            ESP_LOGV("${TAG_ADDON_CLIMATE}", "climate_preset_mode deselect ignored");
+            return;
+          }
+
+          ESP_LOGD("${TAG_ADDON_CLIMATE}", "Set embedded thermostat preset to '%s'", value.c_str());
+          auto call = thermostat_embedded->make_call();
+          call.set_preset(value);
+          call.perform();
 
   - id: !extend stop_all
     then:
       - lambda: |-
           update_climate_chip->stop();
+          render_climate_chip->stop();
 
+  # Shows the thermostat's action and mode. Add-ons whose relays are not switched by the thermostat
+  # (e.g. the PID add-ons) replace this script and pass their own action and mode to render_climate_chip.
   - id: update_climate_chip
     mode: single
     then:
       - lambda: |-
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "Update climate chip");
-          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  visibility: %" PRIu8, id(climate_chip_visibility));
+          render_climate_chip->execute(static_cast<int>(thermostat_embedded->action),
+                                       static_cast<int>(thermostat_embedded->mode));
 
-          const uint action = int(thermostat_embedded->action);
-          const uint mode =   int(thermostat_embedded->mode);
+  # Draws the climate chip and the target icon on the climate page for an action and a mode
+  - id: render_climate_chip
+    mode: single
+    parameters:
+      action: int  # nspanel_easy::ClimateAction
+      mode: int    # nspanel_easy::ClimateMode
+    then:
+      - lambda: |-
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "Render climate chip: action=%d mode=%d", action, mode);
+          ESP_LOGV("${TAG_ADDON_CLIMATE}", "  visibility: %" PRIu8, id(climate_chip_visibility));
 
           // Determine visibility based on user preference and current climate state
           const auto visibility = static_cast<nspanel_easy::ClimateChipVisibility>(id(climate_chip_visibility));
@@ -392,8 +541,10 @@ script:
             visible = false;                                             // Never show
           } else if (visibility == nspanel_easy::CLIMATE_CHIP_ALWAYS) {
             visible = true;                                              // Always show
-          } else {
+          } else if (visibility == nspanel_easy::CLIMATE_CHIP_ACTIVE_ONLY) {
             visible = is_active;                                         // Active only (default)
+          } else {
+            visible = false;                                             // Unknown value: hidden
           }
 
           ESP_LOGV("${TAG_ADDON_CLIMATE}", "  visible: %s", YESNO(visible));
@@ -401,50 +552,89 @@ script:
           const char* icon = Icons::MDI_NONE;
           uint16_t color = Colors::RGB565_BLACK;
 
-          if (visible) {
-            if (action == nspanel_easy::CLIMATE_ACTION_OFF) {
-              // Handle OFF action — only reached when visibility != NEVER
-              if (mode <= nspanel_easy::CLIMATE_MODE_AUTO) {
+          if (is_active) {
+            // Handle actively running states (heating/cooling/drying/fan)
+            icon =  climate_action_icons[action].icon;
+            color = climate_action_icons[action].color;
+          } else {
+            // Handle off and idle: the mode in gray, so it stays recognizable (no icon when off).
+            // Only the modes in climate_off_mode_icons are looked up; an unknown mode shows no icon.
+            switch (mode) {
+              case nspanel_easy::CLIMATE_MODE_OFF:
+              case nspanel_easy::CLIMATE_MODE_HEAT_COOL:
+              case nspanel_easy::CLIMATE_MODE_COOL:
+              case nspanel_easy::CLIMATE_MODE_HEAT:
+              case nspanel_easy::CLIMATE_MODE_FAN_ONLY:
+              case nspanel_easy::CLIMATE_MODE_DRY:
+              case nspanel_easy::CLIMATE_MODE_AUTO:
                 icon =  climate_off_mode_icons[mode].icon;
                 color = climate_off_mode_icons[mode].color;
-              }
-            } else if (is_active) {
-              // Handle actively running states (heating/cooling/drying/fan)
-              icon =  climate_action_icons[action].icon;
-              color = climate_action_icons[action].color;
-            } else if (action == nspanel_easy::CLIMATE_ACTION_IDLE) {
-              // Handle idle — only reached when visibility == ALWAYS
-              icon =  climate_action_icons[nspanel_easy::CLIMATE_ACTION_IDLE].icon;
-              color = climate_action_icons[nspanel_easy::CLIMATE_ACTION_IDLE].color;
-            }
-          }  // #endif visible — icon/color remain NONE/BLACK when hidden
+                break;
+              default:
+                break;
+            }  // switch (mode)
+          }  // if (is_active)
 
-          // Apply the icon and color to the climate chip
+          // Apply the icon and color to the climate chip (none when hidden)
+          const char* chip_icon = visible ? icon : Icons::MDI_NONE;
+          const uint16_t chip_color = visible ? color : static_cast<uint16_t>(Colors::RGB565_BLACK);
+
           // Update shadow state
           ChipState &the_chip = chip_states[CHIP_IDX_CLIMATE];
-          if (strcmp(the_chip.icon, icon) != 0) {
-            strncpy(the_chip.icon, icon, sizeof(the_chip.icon) - 1);
+          bool changed = false;
+
+          if (strcmp(the_chip.icon, chip_icon) != 0) {
+            strncpy(the_chip.icon, chip_icon, sizeof(the_chip.icon) - 1);
             the_chip.icon[sizeof(the_chip.icon) - 1] = '\0';
-            if (is_chips_page)
-              disp1->set_component_text(CHIP_NAMES[CHIP_IDX_CLIMATE], icon);
+            changed = true;
           }
-          if (the_chip.color != color) {
-            the_chip.color = color;
-            if (is_chips_page)
-              disp1->set_component_font_color(CHIP_NAMES[CHIP_IDX_CLIMATE], static_cast<uint16_t>(color));
+          if (the_chip.color != chip_color) {
+            the_chip.color = chip_color;
+            changed = true;
           }
           if (the_chip.visible != visible) {
             the_chip.visible = visible;
-            if (is_chips_page)
-              disp1->set_component_visibility(CHIP_NAMES[CHIP_IDX_CLIMATE], visible);
+            changed = true;
           }
+
+          if (changed) chip_render(CHIP_IDX_CLIMATE);
 
           if (current_page_id != get_page_id("climate")) return;
           if (!climate_embedded_visible) return;
 
-          // Apply the icon and color to the target icon on climate page
+          // Apply the icon and color to the target icon on climate page, independent of the chip visibility: always the mode, colored while active
           disp1->set_component_text("target_icon", icon);
           disp1->set_component_font_color("target_icon", static_cast<uint16_t>(color));
+
+sensor:
+  - id: !extend temp_nspanel
+    on_value:
+      then:
+        - component.update: thermostat_temperature
+
+  - id: thermostat_temperature  # Temperature the thermostat regulates on: the reference when set to, the panel's otherwise
+    platform: template
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    update_interval: never
+    lambda: |-
+      #ifdef NSPANEL_EASY_SUBSCRIBE
+      return thermostat_temp_resolve(temp_nspanel->state, ${temp_reference_max_age} * 60000UL);
+      #else   // NSPANEL_EASY_SUBSCRIBE
+      return temp_nspanel->state;
+      #endif  // NSPANEL_EASY_SUBSCRIBE
+
+interval:
+  - interval: 1min  # A reference that stops changing triggers no event, so its age is checked here
+    then:
+      - lambda: |-
+          #ifdef NSPANEL_EASY_SUBSCRIBE
+          static_assert(${temp_reference_max_age} >= 1, "temp_reference_max_age must be at least 1 (minutes)");
+          if (temp_reference_aged_out(${temp_reference_max_age} * 60000UL)) {
+            thermostat_temperature->update();
+          }
+          #endif  // NSPANEL_EASY_SUBSCRIBE
 
 text_sensor:
   - id: !extend detailed_entity  # Defined by hw_display

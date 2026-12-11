@@ -15,6 +15,12 @@ however, your panel will only support the icons available on the
 
 For an easier overview, the menu items "Icon Color" and "Label Color" will not be described separately in the following documentation.
 
+To keep the list short, the settings of a chip, a custom button of the home page, a climate page button or a button of the button pages
+(its icon, name, colors, ...) appear only after its entity is selected. Clearing the entity hides them again, and they have no effect while hidden.
+The hold custom action of a climate page button stays visible, as it runs on a long press whatever the entity.
+The settings of the home page values, the climate, water heater and humidifier values and the entities pages stay visible,
+as their entities are also used to follow their changes; only the graph limits of a home page value appear when its graph is enabled.
+
 ## Basic settings
 
 ### NSPanel device (REQUIRED)
@@ -58,6 +64,18 @@ Select a Weather entity to use.
 Most of the weather integrations are supported, however some may be able to provide more information than others.
 
 We run all of our tests with "Accuweather", so the parameters shown on the panel are targetting this integration and will be shown with your integration when available.
+Forecast values that the integration doesn't provide, or provides as something other than a number, are left out of the weather pages.
+Forecast values are shown as whole numbers, except where that would hide the changes from day to day:
+the pressure in inHg and the precipitation in inches have 2 decimals, the pressure in kPa and the precipitation in mm have 1 decimal.
+The pages of the next days show the day icon of the conditions that have a day and a night icon (such as sunny or partly cloudy).
+They only show the night icon when every period of that page is at night: with a twice-daily forecast, when the integration marks
+all of them as night, and with an hourly forecast, when they all end before sunrise. Daily forecasts always show the day icon.
+
+### Weather pages - Show maximum temperature first
+
+The weather pages show the forecast temperatures as `<min> / <max>` by default.
+Enable this option to show them as `<max> / <min>`.
+When the forecast has no low temperature for a period (for example in hourly forecasts), the temperature of that period is used to find the minimum.
 
 ### Outdoor temperature Sensor (Optional)
 
@@ -68,7 +86,41 @@ If no separate sensor is used, the value of the weather integration will be used
 
 An indoor temperature sensor is not necessary.
 Leave the field empty if you want to use the temperature sensor of the NSPanel.
-If the value of the sensor needs to be corrected, this can be done via the temperature correction for the NSPanel under HA Devices.
+If the value of the sensor needs to be corrected, this can be done via the temperature correction for the NSPanel under HA Devices,
+or automatically with a [calibration reference](#nspanel-temperature-sensor---calibration-reference-optional).
+
+### NSPanel Temperature Sensor - Calibration Reference (Optional)
+
+The panel's own temperature sensor reads high because the panel heats itself up, by an amount that varies with its usage.
+Select a temperature `sensor`, or a `climate` entity to use its current temperature,
+and the panel calibrates its sensor against it automatically.
+Place it in the same room, near the panel but not directly above it, as the panel's heat rises.
+If the embedded thermostat regulates on this reference directly (see below), place it where the room temperature should be measured instead.
+
+The panel keeps using its own sensor for everything, including the thermostat of the [Climate add-on](addon_climate.md),
+so it keeps working on its own while Home Assistant is unavailable.
+The reference only adjusts the **Temperature Correction** under HA Devices:
+
+- Calibration starts 30 minutes after the panel boots, once its self-heating has settled.
+- Once a minute, the correction moves slowly towards the difference between the reference and the panel's uncorrected reading,
+  so short changes in self-heating are averaged out.
+- The correction is only changed in whole steps of the Temperature Correction (0.1 °C or 1 °F), and is kept across restarts.
+  It changes only once the calibrated value has moved ¾ of a step away (`temp_calibration_hysteresis`), so it does not flip back and forth between two steps.
+  On °F builds this means the correction only moves after about 0.4 °C (0.75 °F) of drift.
+
+Calibration pauses and keeps the current correction when:
+
+- the reference is `unavailable`, `unknown` or has no number,
+- Home Assistant has been unavailable for longer than `api_stale_grace_period` (30 seconds by default),
+  or has not connected yet since the panel started,
+- the reference has not changed for 2 hours (`temp_calibration_max_age`), as some sensors keep reporting their last value long after they stopped working, or
+- the difference is more than 10 °C (18 °F), which usually means the reference reports in a different unit. A warning is logged.
+
+> [!NOTE]
+> The reference must report in the same unit as `temp_units`. The panel's own sensor and thermostat cannot be selected.
+> While a reference is selected, changes made to the Temperature Correction by hand are overwritten by the calibration.
+> Selecting or changing the reference restarts the panel once, as with any other [API subscription](api_subscribe.md).
+> The timings can be changed with [substitutions](substitutions.md#advanced).
 
 ## Home page - Entities States
 
@@ -76,7 +128,53 @@ If the value of the sensor needs to be corrected, this can be done via the tempe
 | --- | --- | --- |
 | Home page - Entity State 01-04 (Optional) | Up to four HA entities can be displayed on the home screen. | ![home_page_entity_state_01_04.jpg](pics/home_page_entity_state_01_04.jpg) |
 | Home page - Chips 01-07 (optional) | Used to display icons of HA binary entities on the home screen. The icon is displayed when the entity is on/open/true/active. Otherwise, no icon is displayed. | ![chip](pics/home_page_chips.jpg) |
-| Custom button 01-06 (Optional) | 7 custom buttons that can be assigned to different entities from your Home Assistant. The behavior of these buttons will depend on the entity's domain, such as light, media player, etc. | ![home_page_custom_buttons.jpg](pics/home_page_custom_buttons.jpg) |
+| Custom button 01-07 (Optional) | 7 custom buttons that can be assigned to different entities from your Home Assistant. The behavior of these buttons will depend on the entity's domain, such as light, media player, etc. | ![home_page_custom_buttons.jpg](pics/home_page_custom_buttons.jpg) |
+
+### Home page - Chips - Calendar entities and lead time
+
+A chip can also show a `calendar` entity: its icon is displayed while one of the calendar's events is ongoing.
+This works well for waste collection, with one calendar per waste type, each on its own chip with its own icon and color.
+In [Waste Collection Schedule](https://github.com/mampfes/hacs_waste_collection_schedule), this is the "Use dedicated calendar" option of each waste type.
+Several collections on the same day then show as several chips.
+
+**Calendar chips - Lead time** shows the chips earlier, before the event starts. For example, 9 hours shows the chip of an all-day event from 15:00 the day before.
+The setting applies to all calendar chips; at zero (the default) they are shown only during the event.
+The panel follows the time on its own clock, so the chip appears on time even when nothing changes in Home Assistant.
+
+### Home page - Entity State 01-04 - How the value is shown
+
+The panel shows these values itself, straight from the Home Assistant states, so they are always up to date,
+also while another page is shown or the panel is sleeping.
+
+- **Numbers** are shown with the number of decimals Home Assistant uses for the entity (its display precision) and its unit of measurement.
+- **Other states** are shown as Home Assistant reports them (for example `open` or `heating`), without translation.
+  Only `on`, `off`, `unavailable` and `unknown` are shown in the language of the panel.
+- With **Values - Hide when zero** enabled, a value that rounds to zero is hidden, with its icon.
+
+The number of decimals is sent by the Blueprint when the panel starts.
+If the entity has no value at that moment, the number is shown as received until the panel gets its decimals, which it asks for when the first number arrives.
+
+### Home page - Entity State 01-04 - Graph (Optional)
+
+When enabled, tapping the value (or its icon) on the Home page opens a page with a graph of the entity over the last 24 hours, one point per 5 minutes.
+The page also shows the current value, the lower and upper bounds of the scale (with a line at each bound) and the local time every 6 hours below the graph.
+The current value and the icon use the text and icon colors chosen for that value on the Home page; with the default colors, they use the colors of the theme.
+While the page is open, a new point is added every 5 minutes.
+
+The graph is drawn from the 5-minute means that Home Assistant keeps in the recorder statistics, so:
+
+- Only sensors with a `state_class` of `measurement` or `measurement_angle` can be graphed, as Home Assistant keeps mean statistics only for those
+  (sensors with `total` or `total_increasing`, like energy meters, have none). For other entities, the value is not tappable.
+- The `recorder` integration must be loaded. It is part of `default_config`.
+- The newest point is the last complete 5-minute period, so the right end of the graph is 5 to 10 minutes behind. The current value label is live.
+- Periods without data repeat the previous value, and periods before the first value are drawn at the bottom of the graph.
+- Home Assistant must be connected: the graph takes a second or two to appear when the page opens.
+
+### Home page - Entity State 01-04 - Graph minimum and maximum (Optional)
+
+Fixed lower and upper bounds of the graph, as numbers (e.g. `0` and `3000`). A comma is also accepted as decimal separator (e.g. `0,5`).
+Leave a field empty for an automatic bound, from the lowest or highest value of the last 24 hours. For example, set only the minimum to `0` for a power sensor.
+These fields appear only when the graph is enabled.
 
 ## Alarm Control Panel
 
@@ -88,7 +186,8 @@ When you assign the entity here, its icon will be shown as a button on the Home 
 ### Climate to Control (Optional)
 
 Here you select the main climate entity controlled by your panel.
-Its temperature will be used on the Home page and by clicking on that value you will be able to control the climate settings.
+It is shown as the climate chip on the Home page and controlled on the climate page.
+If no climate entity is provided, the climate chip is not shown.
 
 You can optionally use your panel to control a climate system locally, using its temperature sensor and relays.
 You will find more details about this on the Add-on Climate documentation.
@@ -96,9 +195,34 @@ You will find more details about this on the Add-on Climate documentation.
 If you are using the climate add-on, it will create a climate entity in your panel's device page.
 You still have to select that entity on this field in the blueprint settings to have it used as your main climate.
 
+The Blueprint recognizes the panel's own thermostat by its default entity ID, ending with `_thermostat`.
+If you renamed it in Home Assistant, select it also in **Embedded thermostat - Entity override**, so it keeps being controlled on the panel itself.
+Leave that input empty otherwise.
+
 Additional climate entities can be assigned to buttons and will be explained later in this document.
 
+### Embedded Thermostat - Regulate on the Calibration Reference (Optional)
+
+Only used with the [Climate add-on](addon_climate.md) and a [calibration reference](#nspanel-temperature-sensor---calibration-reference-optional).
+When enabled, the panel's embedded thermostat controls its relays using the calibration reference directly instead of the panel's calibrated sensor.
+See [Temperature source](addon_climate.md#temperature-source) for when it falls back to the panel's sensor.
+
 On the blueprint settings, you will also find settings for sensors and custom buttons to be shown on all the climate pages.
+
+> [!NOTE]
+> The panel follows the custom buttons' entities through [API subscriptions](api_subscribe.md), so changing which entity a custom button uses restarts the panel once.
+
+A climate entity with up to five presets (not counting `none`) shows them as buttons in the row of the HVAC mode buttons, when they fit there:
+the HVAC modes on the left and the presets on the right, with the active preset in the color of the active HVAC mode (e.g. orange in `heat`).
+One tap selects a preset, and a tap on the active preset leaves it (it selects `none`, when the entity has it).
+With more presets, or for the embedded thermostat, the page has a preset button instead, as described next.
+
+When a climate entity supports preset modes (like `eco`, `comfort` or `away`), its climate page shows a preset button that opens a list with the available presets.
+The button shows the icon of the active preset and, while a preset is active, takes the color of the active HVAC mode.
+The standard presets and, for Home Assistant climates, `frost` (e.g. from Versatile Thermostat, a snowflake) have their own icon; any other custom preset uses the generic preset icon.
+
+When a climate entity supports fan modes (like `auto`, `low` or `high`), its climate page also shows a fan mode button, which opens a list with the available fan modes.
+The button shows an icon for the active fan mode (`auto`, `off`, `low`, `medium` and `high`), and a generic fan mode icon for any other mode.
 
 ## QR Code
 
@@ -134,18 +258,59 @@ For more details about these specifications, please visit the [WPA3™ Specifica
 
 Choose the pages where the bars, indicating the status of entities linked to hardware buttons, will be displayed.
 
+By default, the bars are displayed only on the home page.
+If none of the selected pages is valid, the bars are displayed on the home page.
+
+### Labels Pages
+
+Choose the pages where the labels of the hardware buttons will be displayed.
+Currently available: Home (default) and Screen saver (sleep) page.
+If none of the selected pages is valid, the labels are displayed on the home page.
+The labels are not visible on the US landscape model.
+
 ### Activate Relay x local Fallback (Optional)
 
 Normally, the internal relays of the NSPanels are triggered via HA.
 If the NSPanel loses Wi-Fi connection or HA is down, the hardware button can then switch the corresponding relay directly.
 
+### Relay x - Entity override (Optional)
+
+When the entity selected for a hardware button is the panel's own relay (relay 1 for the left button, relay 2 for the right button),
+a short press toggles the relay on the panel itself: immediately, and also when Home Assistant or the Blueprint automation is not available.
+
+The Blueprint recognizes the panel's relay by its default entity ID, ending with `_relay_1` or `_relay_2`.
+Leave this input empty to keep that automatic detection.
+
+Select an entity only when the relay is not recognized:
+
+- The entity ID of the relay was renamed in Home Assistant.
+- You use an entity created from the relay, like a light created with **Show as**.
+
+Select the entity that represents the relay, the same one selected for the hardware button.
+
+> [!NOTE]
+> This is different from the local fallback above, which only acts while the panel is not connected to Home Assistant.
+
 ### Left/Right Hardware Button - Entity (Optional)
 
 The entity that should be switched with the left/right hardware button.
 
-### Left/Right Hardware Button Name - Label (Optional)
+Old-style groups (`group.*`) are supported: a press turns all members off when the group is on, and on when the group is off, so all members end up in the same state.
+Members must support `turn_on`/`turn_off` (e.g. lights, switches, fans or covers); groups of locks are not supported.
 
-Text on the screen above the corresponding hardware button (home screen).
+### Left/Right Hardware Button - Label (Optional)
+
+Label on the screen above the corresponding hardware button, shown on the pages selected in [Labels Pages](#labels-pages).
+It can show a text or an icon:
+
+- **Label type:** `Text` (default) shows the label text, and `Icon` shows the label icon.
+- **Label text:** text shown when the label type is `Text` (10 characters are supported).
+- **Label icon:** icon shown when the label type is `Icon`, from the [icon cheatsheet](https://edwardtfn.github.io/NSPanel-Easy/icons/cheatsheet.html).
+  If not set, the icon of the state indicator entity is used (or of the controlled entity, when no state indicator entity is set), falling back to its device class and domain icons.
+  The icon is resolved when the panel syncs with the Blueprint, and does not change with the entity state.
+
+While Home Assistant is not connected, the label is dimmed, as the button has no effect.
+This does not apply when the button controls its relay locally or with [Activate Relay x local Fallback](#activate-relay-x-local-fallback-optional), as the button keeps working.
 
 ### Left/Right Hardware Button hold assignment - VALUE (optional)
 
@@ -188,6 +353,9 @@ When the respective button is pressed, a toggle action is executed or the corres
 the cover control for covers, etc.
 For 2 state buttons (where toggle is the default action), a long press in the button will open it's corresponding page, when supported.
 
+The light page shows the active effect under its effect button, and the fan page shows the active preset mode under its mode button, so the current mode is visible without opening the list.
+A fan with up to five preset modes and no speed control shows its preset modes as buttons instead, with the active one highlighted.
+
 For each button an own name can be specified optionally.
 
 All buttons offer the possibility to optionally confirm the execution of the action.
@@ -220,6 +388,66 @@ The entities are numbered as follows:
 Additionally there is the possibility to choose an icon of your choice for the Entities button on the Home page.
 
 Of course there is also the possibility to enter a label for each of the 4 pages and the alignment for the values on the entities pages.
+
+## Versioning
+
+### Version check - Ignore older ESPHome firmware
+
+By default, the Blueprint stops when the panel's ESPHome firmware is older than the minimum version the Blueprint requires,
+because that firmware may not have registered all the API actions the Blueprint calls.
+This minimum only changes when a release makes the Blueprint depend on a newer firmware,
+so updating the Blueprint does not always require updating the firmware.
+Keeping all components on the same version is still recommended.
+
+The firmware also reports its API version in every event it sends to Home Assistant.
+When the firmware has removed or changed API actions this Blueprint calls, the Blueprint stops and asks for a Blueprint update.
+This check cannot be bypassed, as the Blueprint would only call actions the firmware no longer supports.
+
+Enable this option to keep the Blueprint running while you update your firmware.
+Features that need a newer firmware will not work until the update is completed,
+and the version mismatch notification is still created.
+
+### Custom actions for version mismatches (Optional)
+
+For advanced users, the Blueprint can run your own actions when it detects a version mismatch. If these are left empty, nothing changes.
+
+| Input | When it runs |
+| ----- | ------------ |
+| ESPHome firmware outdated | The firmware is older than the Blueprint requires. Runs when the automations are reloaded (e.g. after a Blueprint re-import) or Home Assistant starts. |
+| TFT file outdated | The TFT file is older than the firmware requires. Runs when the panel boots and reports its versions. |
+| Blueprint outdated | The firmware requires a newer Blueprint. Runs when the panel boots and reports its versions. |
+
+The Blueprint variables are available in your templates,
+including `blueprint_version`, `min_esphome_version_string`, `api_version`, `nspanel_name`, `nspanel_full_name` and `nspanel_deviceid`.
+The description of each input in the Blueprint lists the variables relevant to it.
+
+These actions run inside the Blueprint, so an error stops the current run, and waits or delays hold it.
+For long tasks, such as compiling and installing a new firmware, call a script with `script.turn_on`, which returns immediately:
+
+```yaml
+action: script.turn_on
+target:
+  entity_id: script.nspanel_update_firmware
+data:
+  variables:
+    panel: "{{ nspanel_name }}"
+    tag: "v{{ blueprint_version }}"
+```
+
+> [!NOTE]
+> Release tags use the format `v<version>`. To build the firmware from the same release as your Blueprint,
+> reference the NSPanel Easy package with a substitution (e.g. `ref: ${nspanel_easy_ref}`,
+> with a default such as `nspanel_easy_ref: latest` under `substitutions:`)
+> and pass the tag when compiling: `esphome -s nspanel_easy_ref v<version> compile <config>.yaml`.
+> Do not name this substitution `version`, as that name is already used by NSPanel Easy for the firmware version.
+
+## Screensaver
+
+### Wake-up sensors (Optional)
+
+Binary sensors (like motion, occupancy, doors or windows) that wake up the panel when they turn `On`.
+The panel is kept on while any of these sensors is `On`, and the dim and sleep timeouts start counting once all of them are `Off`.
+While Home Assistant is disconnected, the sensors are ignored.
 
 ## Advanced Settings
 

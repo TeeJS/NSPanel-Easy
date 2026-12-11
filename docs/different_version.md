@@ -6,6 +6,10 @@ This guide provides instructions on how to switch between different versions for
 Blueprint, ESPHome, and Nextion TFT, allowing users to access development (`dev`), beta, or previous versions.
 
 <!-- markdownlint-disable MD028 -->
+> [!NOTE]
+> This guide is for advanced users only.
+> To update your panel to the latest version, follow [Update NSPanel Easy](howto.md#update-nspanel-easy) instead.
+
 > [!WARNING]
 > Use non-main versions at your own risk. Only the `main`/latest release is officially supported.
 
@@ -48,9 +52,14 @@ Take note of the branch (`dev`, `beta`, or `main`) or version name exactly as it
 
     ![Image](pics/esphome_dashboard_yaml_ref_main.png)
 
-2. Change the value of `ref:` to the version you want to install, like `ref: dev` or `ref: v4.1.4`:
+2. Change the value of `ref:` to the version you want to install, like `ref: dev` or `ref: v2026.9.12`:
 
-    ![Image](pics/esphome_dashboard_yaml_ref_v414.png)
+    ```yaml
+    packages:
+      remote_package:
+        url: https://github.com/edwardtfn/NSPanel-Easy
+        ref: v2026.9.12
+    ```
 
 3. Save your settings and then install it.
 
@@ -89,6 +98,6 @@ or the [tag](https://github.com/edwardtfn/NSPanel-Easy/tags) (for previous versi
 - Please note that the images provided in this guide might become outdated as the project evolves.
 It's always a good idea to refer to the latest version of the project for current details.
 - For the most up-to-date information and updates,
-refer to the [project's documents](README.md)
+refer to the [project's documents](index.md)
 and check the [issues](https://github.com/edwardtfn/NSPanel-Easy/issues)
 sections on our GitHub repository.

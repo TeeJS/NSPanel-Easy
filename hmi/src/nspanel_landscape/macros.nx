@@ -1,0 +1,196 @@
+// Reports the display settings to ESPHome, which asks for them when it connects (`call report_display`)
+// and whenever the display tells that it restarted. Nothing is sent before ESPHome asks.
+// Each value is sent on its own, as a custom sensor of ESPHome's Nextion component, and
+// "display_report" tells that all of them were sent.
+macro report_display:
+  // display_mode: stored on the display (EEPROM), or the default of this TFT file
+  printh 91
+  prints "display_mode",0
+  printh 00
+  prints display_mode,0
+  printh FF FF FF
+  // hard_coded_mode: the default display mode of this TFT file
+  printh 91
+  prints "hard_coded_mode",0
+  printh 00
+  prints hard_coded_display_mode,0
+  printh FF FF FF
+  // magic_flag: whether the display's EEPROM was already initialized when it started
+  printh 91
+  prints "magic_flag",0
+  printh 00
+  prints magic_flag_found_at_boot,0
+  printh FF FF FF
+  // status_page_pinned: whether the display opened the status page by itself when it started (#841)
+  printh 91
+  prints "status_page_pinned",0
+  printh 00
+  prints status_page_pinned,0
+  printh FF FF FF
+  // tft_version: the version of this TFT file
+  printh 92
+  prints "tft_version",0
+  printh 00
+  prints boot.version.txt,0
+  printh 00
+  printh FF FF FF
+  // End of the report
+  printh 93
+  prints "display_report",0
+  printh 00 01 FF FF FF
+
+macro report_api_unavailable:
+  // Report to ESPHome that Home Assistant is needed
+  printh 93
+  prints "api_unavailable",0
+  printh 00 01 FF FF FF
+
+macro theme_apply:
+  if(theme==1)
+  {
+    // LIGHT theme
+    // global background
+    pic_background_main=48
+    // home page - weather pic
+    if(home.weather.pic<48)
+    {
+      home.weather.pic+=48
+    }
+    // buttons pages
+    pic_button_off=79 // Background picture for non-pressed buttons on buttonpageXX
+    // climate page
+    climate.b[0].pic=@pic(picture-0064)
+    // cover page
+    cover.coverslider2.pic=@pic(picture-0112)
+    cover.coverslider2.pic1=@pic(picture-0113)
+    cover.coverslider.pic=@pic(picture-0105)
+    cover.coverslider.pic1=@pic(picture-0107)
+    cover.tiltslider.pic=@pic(picture-0109)
+    cover.tiltslider.pic1=@pic(picture-0111)
+    // fan page
+    fan.fanslider.pic=@pic(picture-0072)
+    fan.fanslider.pic1=@pic(picture-0073)
+  }else
+  {
+    // DARK theme
+    // global background
+    pic_background_main=0
+    // home page - weather pic
+    if(home.weather.pic>48)
+    {
+      home.weather.pic-=48
+    }
+    // buttons pages
+    pic_button_off=46 // Background picture for non-pressed buttons on buttonpageXX
+    // climate page
+    climate.b[0].pic=@pic(picture-0037)
+    // cover page
+    cover.coverslider2.pic=@pic(picture-0020)
+    cover.coverslider2.pic1=@pic(picture-0019)
+    cover.coverslider.pic=@pic(picture-0104)
+    cover.coverslider.pic1=@pic(picture-0106)
+    cover.tiltslider.pic=@pic(picture-0108)
+    cover.tiltslider.pic1=@pic(picture-0110)
+    // fan page
+    fan.fanslider.pic=@pic(picture-0039)
+    fan.fanslider.pic1=@pic(picture-0040)
+  }
+  // set home page
+  home.b[0].pic=pic_background_main
+  // home time, date and temperatures
+  for(sys0=3;sys0<=6;sys0++)
+  {
+    home.b[sys0].picc=pic_background_main
+    home.b[sys0].pco=color_pco_main
+  }
+  home.indr_temp_icon.picc=pic_background_main
+  home.indr_temp_icon.pco=color_pco_main
+  home.meridiem.picc=pic_background_main
+  home.meridiem.pco=color_pco_main
+  // home hw button's labels
+  home.right_bt_text.picc=pic_background_main
+  home.left_bt_text.picc=pic_background_main
+  home.wifi_icon.picc=pic_background_main
+  home.bt_icon.picc=pic_background_main
+  // home values 01-04
+  home.value01.picc=pic_background_main
+  home.value01_icon.picc=pic_background_main
+  home.value02.picc=pic_background_main
+  home.value02_icon.picc=pic_background_main
+  home.value03.picc=pic_background_main
+  home.value03_icon.picc=pic_background_main
+  home.value04.picc=pic_background_main
+  home.value04_icon.picc=pic_background_main
+  // home buttons
+  for(sys0=28;sys0<=31;sys0++)
+  {
+    home.b[sys0].picc=pic_background_main
+  }
+  for(sys0=35;sys0<=37;sys0++)
+  {
+    home.b[sys0].picc=pic_background_main
+  }
+  for(sys0=40;sys0<=43;sys0++)
+  {
+    home.b[sys0].picc=pic_background_main
+  }
+
+macro format_tenths:
+  // Formats a value in tenths as text, with one decimal only when the step is not a whole number
+  // In:      sys0 = value in tenths, sys1 = step in tenths
+  // Out:     home.tenths_txt.txt
+  // Changes: sys0, sys2, home.tenths_tmp.txt
+  if(sys0<0)
+  {
+    home.tenths_txt.txt="-"
+    sys0=0-sys0
+  }else
+  {
+    home.tenths_txt.txt=""
+  }
+  sys2=sys0/10
+  covx sys2,home.tenths_tmp.txt,0,0
+  home.tenths_txt.txt+=home.tenths_tmp.txt
+  sys2=sys1%10
+  if(sys2!=0)
+  {
+    sys2=sys0%10
+    covx sys2,home.tenths_tmp.txt,0,0
+    home.tenths_txt.txt+=home.dec_sep.txt+home.tenths_tmp.txt
+  }
+
+// Copies the chips of the home page to the current page, for the pages that show the same chips
+// (screensaver and button pages). Their chips must be consecutive components, in home's order:
+// chip_relay1, chip_relay2, chip_climate, chip01 to chip07.
+// Set sys0 to the id of the current page's chip_relay1 before `call chips_copy_home`. Changes sys0.
+macro chips_copy_home:
+  p[dp].b[sys0].txt=home.chip_relay1.txt
+  p[dp].b[sys0].pco=home.chip_relay1.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip_relay2.txt
+  p[dp].b[sys0].pco=home.chip_relay2.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip_climate.txt
+  p[dp].b[sys0].pco=home.chip_climate.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip01.txt
+  p[dp].b[sys0].pco=home.chip01.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip02.txt
+  p[dp].b[sys0].pco=home.chip02.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip03.txt
+  p[dp].b[sys0].pco=home.chip03.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip04.txt
+  p[dp].b[sys0].pco=home.chip04.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip05.txt
+  p[dp].b[sys0].pco=home.chip05.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip06.txt
+  p[dp].b[sys0].pco=home.chip06.pco
+  sys0++
+  p[dp].b[sys0].txt=home.chip07.txt
+  p[dp].b[sys0].pco=home.chip07.pco
+  sys0++

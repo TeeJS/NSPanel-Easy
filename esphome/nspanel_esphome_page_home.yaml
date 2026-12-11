@@ -8,14 +8,22 @@
 
 ---
 substitutions:
+  ##############################
+  ## Change only in your      ##
+  ## local yaml substitutions ##
+  home_page_simple: false  # Prototype (#339): use the simple home page (clock and big custom buttons) as home
   TAG_PAGE_HOME: nspanel.page.home
-  THEME_DARK_PIC_PAGE_HOME_WEATHER_OFFSET: 48
+  SUN_DEFAULT_LATITUDE: '0'
+  SUN_DEFAULT_LONGITUDE: '0'
+  ##############################
+  # RGB565 white: the default of every Blueprint colour input on this page.
+  HOME_COLOR_UNSET: '65535'
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PAGE_HOME
-      - -D NSPANEL_EASY_USE_WEATHER
+  build_flags:
+    - -D NSPANEL_EASY_PAGE_HOME
+    - -D NSPANEL_EASY_HOME_PAGE_SIMPLE=${1 if home_page_simple else 0}
+    - -D NSPANEL_EASY_USE_WEATHER
 
 globals:
   - id: is_climate
@@ -23,20 +31,48 @@ globals:
     restore_value: true
     initial_value: 'true'
 
-  - id: weather_pic
-    type: uint8_t
+  ##### Sun position #####
+  - id: sun_latitude
+    type: float
     restore_value: true
-    initial_value: '1'
+    initial_value: 'NAN'
 
-  ##### Date/time formats #####
+  - id: sun_longitude
+    type: float
+    restore_value: true
+    initial_value: 'NAN'
+
+  ##### Blueprint-owned colours #####
+  # The `theme_apply` macro repaints all of these from the theme palette, and a
+  # display restart drops them back to their design-time value. The Blueprint
+  # pushes each one only once, at boot, so they are shadowed here and restored
+  # by `home_colors_apply`.
+  #
+  # ${HOME_COLOR_UNSET} is the Blueprint's default for every one of these
+  # inputs, so a shadow still holding it means the user never picked a colour
+  # and the theme is left to own the component. A user who picks that exact
+  # value is indistinguishable from one who left the default, which is why the
+  # theme wins there.
   - id: home_date_color
     type: uint16_t
     restore_value: true
-    initial_value: '65535'
+    initial_value: ${HOME_COLOR_UNSET}
   - id: home_time_color
     type: uint16_t
     restore_value: true
-    initial_value: '65535'
+    initial_value: ${HOME_COLOR_UNSET}
+  - id: home_indr_temp_color
+    type: uint16_t
+    restore_value: true
+    initial_value: ${HOME_COLOR_UNSET}
+  - id: home_indr_temp_icon_color
+    type: uint16_t
+    restore_value: true
+    initial_value: ${HOME_COLOR_UNSET}
+  - id: home_outdoor_temp_color
+    type: uint16_t
+    restore_value: true
+    initial_value: ${HOME_COLOR_UNSET}
 
   #### Custom buttons ####
   - id: home_custom_buttons_font_id
@@ -44,11 +80,39 @@ globals:
     restore_value: true
     initial_value: '8'
 
+  # One bit per custom button slot, bit 0 = button01. Persisted so a reboot
+  # cannot expose an unconfirmed button until the blueprint pushes again.
+  - id: home_confirm_mask
+    type: uint8_t
+    restore_value: true
+    initial_value: '0'
+
 script:
   - id: !extend action_component_color
     then:
       - lambda: |-
-          if (display_easy) return;  // To do: Implement logic for new format
+          if (page == "home") {
+            // The base script has already painted the component; all that is
+            // needed here is the shadow the restore paths read back.
+            if (component == "indr_temp") {
+              id(home_indr_temp_color) = color;
+              return;
+            }
+            if (component == "indr_temp_icon") {
+              id(home_indr_temp_icon_color) = color;
+              return;
+            }
+            if (component == "outdoor_temp") {
+              id(home_outdoor_temp_color) = color;
+              return;
+            }
+            if (home_value_color_store(component.c_str(), color)) {
+              // Painted grey instead while the values are stale; the shadow is restored once fresh
+              if (api_stale) home_values_paint();
+              return;
+            }
+            return;
+          }  // page == "home"
           if (page != "mem") return;
           if (component == "date_color") {
             id(home_date_color) = color;
@@ -61,13 +125,35 @@ script:
             return;
           }
 
-  - id: !extend action_component_text
+  - id: !extend action_component_text_list
     then:
       - lambda: |-
           if (page != "mem") return;
-          if (component == "weather_state") {
-            weather_condition_index = get_weather_index(txt.c_str());
-            page_home_weather_update->execute();
+          if (component == "home_simple_names") {
+            // Names of the tiles of the simple home page (#339), wrapped on two lines as on the button pages
+            #if NSPANEL_EASY_HOME_PAGE_SIMPLE
+            for (size_t i = 0; i < txt_list.size() and i < 6; ++i) {
+              std::string name = txt_list[i];
+              std::replace(name.begin(), name.end(), '\\', '/');  // Before the wrap, which adds "\r"
+              std::replace(name.begin(), name.end(), '"', '\'');
+              disp1->send_command_printf("home_simple.name%02u.txt=\"%s\"", static_cast<unsigned>(i + 1),
+                                         wrapText(name, 14, ${LANG_BYTES_PER_CHAR}).c_str());
+            }  // for (each tile)
+            #endif  // NSPANEL_EASY_HOME_PAGE_SIMPLE
+            return;
+          }  // if (home_simple_names)
+          if (component == "sun_coordinates") {
+            // Latitude and longitude arrive together so they are always applied
+            // as a pair, never half-updated.
+            if (txt_list.size() != 2) {
+              ESP_LOGE("${TAG_PAGE_HOME}", "Expected 2 sun coordinates, got %zu", txt_list.size());
+              return;
+            }
+            const auto latitude = parse_number<float>(txt_list[0]);
+            const auto longitude = parse_number<float>(txt_list[1]);
+            id(sun_latitude) = latitude.has_value() ? *latitude : NAN;
+            id(sun_longitude) = longitude.has_value() ? *longitude : NAN;
+            sun_coordinates_apply->execute();
             return;
           }
 
@@ -77,6 +163,11 @@ script:
           if (page != "mem") return;
           if (component == "is_climate") {
             id(is_climate) = (val != 0);
+            return;
+          }
+          if (component == "custom_buttons_confirm") {
+            // Custom buttons requiring confirmation
+            id(home_confirm_mask) = static_cast<uint8_t>(val);
             return;
           }
           if (component == "custom_buttons_font") {
@@ -96,72 +187,41 @@ script:
             disp1->set_component_font(hmi::home::OUTDOOR_TEMP.name, static_cast<uint8_t>(val));
             return;
           }
-          if (component == "weather_pic") {  // Weather picture (theme-based)
-            id(weather_pic) = static_cast<uint8_t>(val);
-            page_home_weather_pic->execute();
+          #ifdef NSPANEL_EASY_SUBSCRIBE
+          if (component == "home_values_hide_zero") {  // Hide the values that round to zero
+            home_values_hide_zero_set(val != 0);
             return;
           }
+          // home_valueNN_decimals: decimals of a home value, or any other number when the Blueprint cannot tell
+          if (component.size() == 21 and component.compare(0, 10, "home_value") == 0 and
+              component.compare(12, 9, "_decimals") == 0 and isdigit(component[10]) and isdigit(component[11])) {
+            const uint8_t slot = static_cast<uint8_t>((component[10] - '0') * 10 + (component[11] - '0'));
+            const uint8_t decimals = (val >= 0 and val <= HOME_VALUE_DECIMALS_MAX) ? static_cast<uint8_t>(val)
+                                                                                   : HOME_VALUE_DECIMALS_UNKNOWN;
+            if (slot >= 1) home_value_decimals_set(static_cast<uint8_t>(slot - 1), decimals);
+            return;
+          }
+          #endif  // NSPANEL_EASY_SUBSCRIBE
 
   - id: !extend action_icon
     then:
       - lambda: |-
-          if (!is_home_page) return;
-
-          // Only applies to home page buttons (button01..button08) on new design
-          if (!display_easy) return;
-          if (!is_home_page) return;
-          if (!is_current_page) return;  // cirs only affects the visible page
-
-          // Extract the numeric suffix from component_id, e.g. "button01" -> 1
-          // Expected format: "button%02u" — prefix is exactly 6 chars ("button")
-          constexpr uint8_t BUTTON_PREFIX_LEN = 6u;  // strlen("button")
-          constexpr uint8_t BUTTON_COUNT      = 8u;
-
-          if (component_id.length() != BUTTON_PREFIX_LEN + 2u ||
-              component_id.substr(0u, BUTTON_PREFIX_LEN) != "button") {
-            return;  // Not a home button component
-          }
-
-          // Parse the two-digit index; reject non-numeric suffixes
-          const std::string suffix = component_id.substr(BUTTON_PREFIX_LEN);
-          if (!std::isdigit(static_cast<unsigned char>(suffix[0])) ||
-              !std::isdigit(static_cast<unsigned char>(suffix[1]))) {
-            return;  // Not a valid button component
-          }
-          const uint8_t button_id = static_cast<uint8_t>(std::stoi(suffix));
-
-          // Validate extracted index range [1..8]
-          if (button_id < 1u || button_id > BUTTON_COUNT) {
-            ESP_LOGW("${TAG_PAGE_HOME}", "Button id %" PRIu8 " out of range [1..%" PRIu8 "]",
-                      button_id, BUTTON_COUNT);
-            return;
-          }
-
-          // Only draw the circle when the blueprint has populated the icon
-          if (icon.empty()) {
-            ESP_LOGD("${TAG_PAGE_HOME}", "%s has no icon, skipping circle", component_id.c_str());
-            return;
-          }
-
-          // Compute circle X-center: button01 -> 32, button02 -> 86, ... (+54 per step)
-          const uint16_t circle_x      = 32u + static_cast<uint16_t>(button_id - 1u) * 54u;
-          const uint16_t circle_y      = 257u;
-          const uint16_t circle_radius = 22u;
-
-          // Draw the filled circle behind the button, then trigger a repaint
-          disp1->send_command_printf("cirs %" PRIu16 ",%" PRIu16 ",%" PRIu16 ",color_containers",
-                                      circle_x, circle_y, circle_radius);
-
-          disp1->send_command_printf("ref %s", component_id.c_str());
-
-          ESP_LOGD("${TAG_PAGE_HOME}", "Drew circle for %s at (%" PRIu16 ",%" PRIu16 ")",
-                    component_id.c_str(), circle_x, circle_y);
+          if (icon_color < 0) return;
+          // A home value icon color set through the API is shadowed as well, so
+          // home_values_paint() restores it instead of the Blueprint color
+          // after a stale period or a display restart.
+          const NSPanelEasyNextionComponent component = extractNextionComponent(component_id, page);
+          if (strcmp(component.page, "home") != 0) return;
+          if (home_value_color_store(component.component_id, static_cast<uint16_t>(icon_color))) {
+            // Painted grey instead while the values are stale; the shadow is restored once fresh
+            if (api_stale) home_values_paint();
+          }  // if (home_value_color_store(...))
 
   - id: !extend boot_nextion
     then:
       - lambda: |-
           // Setup Home page
-          boot_log->execute("Boot", "Set Home page elements");
+          ESP_LOGD("${TAG_BOOT}", "Boot: Set Home page elements");
 
           // Bluetooth icon
           #if defined(USE_ESP32_BLE_SERVER) || defined(USE_ESP32_BLE_CLIENT) || defined(USE_BLUETOOTH_PROXY)
@@ -178,44 +238,175 @@ script:
           disp1->set_component_font(hmi::home::BT_ENTITIES.name, id(home_custom_buttons_font_id));
           disp1->set_component_font(hmi::home::WIFI_ICON.name,   id(chip_font_id));
 
+          // Route custom button clicks through the confirmation dialog when the
+          // blueprint asked for it. Only short clicks act on the entity; a long
+          // click opens the detailed page and needs no confirmation.
+          #ifdef NSPANEL_EASY_PAGE_CONFIRM
+          click_interceptor = [](const std::string &page,
+                                 const std::string &event,
+                                 const std::string &component) -> bool {
+            if (page != "home") return false;
+            if (event != "short_click") return false;
+            // The confirm page re-emits the accepted click while it is still
+            // showing, so the guard below is what stops it looping back here.
+            // The simple home page (#339) sends the same clicks as home
+            if (current_page_id != get_page_id("home") && current_page_id != get_page_id("home_simple")) return false;
+
+            const uint8_t slot = parse_home_button_index(component.c_str());
+            if (slot == UINT8_MAX) return false;
+            if ((id(home_confirm_mask) & (1U << slot)) == 0) return false;
+
+            ESP_LOGD("${TAG_PAGE_HOME}", "%s requires confirmation", component.c_str());
+            disp1->set_component_text("confirm.page_name", "home");
+            disp1->set_component_text("confirm.component", component.c_str());
+            disp1->set_component_text("confirm.body", "");  // Global component, may hold a button page label
+            disp1->set_component_value("confirm.page_id", current_page_id);  // Back to the page of the click
+            goto_page->execute(get_page_id("confirm"));
+            return true;
+          };
+          #endif  // NSPANEL_EASY_PAGE_CONFIRM
+
   - id: !extend boot_wrap_up
     then:
-      - script.execute: page_home_weather_pic
+      - script.execute: sun_coordinates_apply
+
+  - id: home_colors_apply
+    mode: single
+    then:
+      - lambda: |-
+          // Scoped names throughout: this also runs while another page is
+          // showing, right after the `theme_apply` macro has repainted it.
+          ESP_LOGV("${TAG_PAGE_HOME}", "Restore home page colors");
+          const auto restore = [](const char *component, uint16_t color) {
+            if (color == ${HOME_COLOR_UNSET}) {
+              return;  // Never customised; the theme owns this component
+            }
+            disp1->set_component_font_color(component, color);
+          };
+          restore(hmi::home::TIME.name, id(home_time_color));
+          restore(hmi::home::DATE.name, id(home_date_color));
+          restore(hmi::home::INDR_TEMP.name, id(home_indr_temp_color));
+          restore(hmi::home::INDR_TEMP_ICON.name, id(home_indr_temp_icon_color));
+
+          // The outdoor temperature and the values are greyed out while stale (see api_stale)
+          if (api_stale) {
+            disp1->set_component_font_color(hmi::home::OUTDOOR_TEMP.name, Colors::RGB565_GRAY_DARK);
+          } else if (id(home_outdoor_temp_color) == ${HOME_COLOR_UNSET}) {
+            // Never customised: back to the theme colour, as the `theme_apply` macro paints it
+            disp1->send_command("home.outdoor_temp.pco=color_pco_main");
+          } else {
+            restore(hmi::home::OUTDOOR_TEMP.name, id(home_outdoor_temp_color));
+          }  // if (api_stale)
+          home_values_paint();
+
+  - id: !extend boot_early_routines
+    then:
+      - lambda: |-
+          // The Blueprint sends the home page visibility only at boot, so keep the last one for a boot without it (#735)
+          home_vis_restore();
+      # The states of a home value the panel translates by itself; any other text is shown as received.
+      # In a lambda of its own, without preprocessor lines, which cannot be mixed with these substitutions.
+      - lambda: |-
+          home_value_texts_set("${LOCALIZATION[LANG].unavailable}", "${LOCALIZATION[LANG].unknown}",
+                               "${LOCALIZATION[LANG].climate.states.on}", "${LOCALIZATION[LANG].climate.states.off}");
 
   - id: !extend page_change
     then:
       - lambda: |-
-          if (new_page_id != get_page_id("home")) return;
+          if (!is_home_page()) return;
+          home_vis_apply_pending();
           page_home->execute();
 
   - id: page_home
-    mode: single
-    then:
-    # Extended by:
-    # - hw_relays
-    # - hw_wifi
-
-  - id: page_home_weather_pic
     mode: restart
+    then:
+      - script.wait: page_change
+
+  - id: !extend resync_display
     then:
       - lambda: |-
-          const uint8_t weather_pic_corrected = id(weather_pic) +
-                                ((current_theme == ThemeMode::LIGHT) ? ${THEME_DARK_PIC_PAGE_HOME_WEATHER_OFFSET} : 0);
-          ESP_LOGD("${TAG_PAGE_HOME}", "Update weather pic: %" PRIu8, weather_pic_corrected);
-          disp1->set_component_pic(hmi::home::WEATHER.name, weather_pic_corrected);
-          if (display_easy) {  // To do: Implement logic for new format
-            disp1->send_command_printf("home_weather_pic=%" PRIu8, id(weather_pic));
-          }
-
-  - id: page_home_weather_update
-    mode: restart
-    then:
-
+          // The display lost every Nextion global to its Program.s default.
+          // boot_nextion is what pushes them, and until now it only ran on the
+          // full boot path.
+          boot_nextion->execute();
+          home_vis_resend();
+          #ifdef NSPANEL_EASY_USE_WEATHER
+          home_weather_resolve();
+          #endif  // NSPANEL_EASY_USE_WEATHER
+          #ifdef NSPANEL_EASY_SUBSCRIBE
+          home_button_repaint();
+          #endif  // NSPANEL_EASY_SUBSCRIBE
+      - script.execute: home_colors_apply
 
   - id: !extend stop_all
     then:
       - lambda: |-
+          home_colors_apply->stop();
           page_home->stop();  // Page home is an exception to the stop_page_constructor, as it can be constructed in the background
-          page_home_weather_pic->stop();
-          page_home_weather_update->stop();
+          sun_coordinates_apply->stop();
+          sun_state_update->stop();
+
+  - id: sun_coordinates_apply
+    mode: single
+    then:
+      - lambda: |-
+          // coords_valid is derived here, never restored on its own, so it can
+          // never disagree with the stored coordinates.
+          sun_info.coords_valid = !std::isnan(id(sun_latitude)) && !std::isnan(id(sun_longitude));
+          if (sun_info.coords_valid) {
+            sun_component->set_latitude(id(sun_latitude));
+            sun_component->set_longitude(id(sun_longitude));
+          }
+      - script.execute: sun_state_update
+
+  - id: sun_state_update
+    mode: single
+    then:
+      - lambda: |-
+          if (sun_info.coords_valid) {
+            // Seeded explicitly: SunTrigger suppresses its first crossing, so
+            // the triggers alone would leave this stale until the next one.
+            sun_info.is_up = sun_component->is_above_horizon();
+          } else {
+            const auto now = time_provider->now();
+            if (!now.is_valid()) return;  // Keep the safe daytime default
+            sun_info.is_up = (now.hour >= 6 && now.hour < 18);
+          }
+          #ifdef NSPANEL_EASY_SUBSCRIBE
+          home_weather_resolve();
+          #endif  // NSPANEL_EASY_SUBSCRIBE
+
+  - id: !extend theme_applied
+    then:
+      - script.execute: home_colors_apply
+
+  - id: !extend api_stale_changed
+    then:
+      - lambda: |-
+          // The subscribed components are rendered again by the API subscriptions package
+          #if defined(NSPANEL_EASY_SUBSCRIBE) && defined(NSPANEL_EASY_USE_WEATHER)
+          home_weather_resolve();  // Rendered only on a condition change, so not by the subscriptions
+          #endif  // NSPANEL_EASY_SUBSCRIBE && NSPANEL_EASY_USE_WEATHER
+      - script.execute: home_colors_apply
+
+sun:
+  id: sun_component
+  time_id: time_provider
+  latitude: ${SUN_DEFAULT_LATITUDE}
+  longitude: ${SUN_DEFAULT_LONGITUDE}
+  on_sunrise:
+    - then:
+        - script.execute: sun_state_update
+  on_sunset:
+    - then:
+        - script.execute: sun_state_update
+
+time:
+  - id: !extend time_provider
+    on_time:
+      - hours: 6,18
+        minutes: 0
+        seconds: 0
+        then:
+          - script.execute: sun_state_update
 ...

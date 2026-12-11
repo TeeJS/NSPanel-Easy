@@ -16,7 +16,6 @@ substitutions:
   heater_relay: "1"  # Possible values: 1/2
   temp_min: "4"      # Min supported temperature
   temp_max: "27"     # Max supported temperature
-  temp_step: "0.5"   # Temperature granularity
 
 packages:
   prebuilt_package: !include nspanel_esphome_prebuilt.yaml
@@ -29,9 +28,8 @@ dashboard_import:
 esphome:
   project:
     name: edwardtfn.Wall_Display
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PREBUILT_WALL_DISPLAY
+  build_flags:
+    - -D NSPANEL_EASY_PREBUILT_WALL_DISPLAY
 text:
   - id: !extend fw_url
     initial_value: "https://github.com/edwardtfn/NSPanel-Easy/raw/refs/tags/latest/prebuilt/wall_display.bin"

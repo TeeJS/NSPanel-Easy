@@ -1,0 +1,478 @@
+[page]
+name = "boot"
+type = "page"
+x = 0
+y = 0
+w = 320
+h = 480
+sta = 1
+bco = "#1a23b0"
+
+[[component]]
+name = "stat_body"
+type = "text"
+x = 20
+y = 286
+w = 284
+h = 180
+sta = 1
+bco = "#1a23b0"
+pco = "#adbdeb"
+xcen = 0
+ycen = 0
+txt = ""
+txt_maxl = 300
+[[component]]
+name = "nspanel_easy"
+type = "text"
+x = 15
+y = 36
+w = 160
+h = 30
+sta = 1
+font = "font-03"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 0
+txt = "NSPanel Easy"
+txt_maxl = 64
+
+[[component]]
+name = "lbl1"
+type = "text"
+x = 46
+y = 88
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "Display"
+txt_maxl = 16
+[[component]]
+name = "lbl2"
+type = "text"
+x = 46
+y = 115
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "ESPHome"
+txt_maxl = 16
+[[component]]
+name = "version"
+type = "variable"
+vscope = 1
+sta = 1
+txt = "2026.12.0"
+txt_maxl = 12
+
+[[component]]
+name = "lbl3"
+type = "text"
+x = 46
+y = 142
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "Wi-Fi"
+txt_maxl = 16
+[[component]]
+name = "lbl4"
+type = "text"
+x = 46
+y = 169
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "HA"
+txt_maxl = 16
+[[component]]
+name = "lbl5"
+type = "text"
+x = 46
+y = 196
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "Blueprint"
+txt_maxl = 16
+[[component]]
+name = "lbl6"
+type = "text"
+x = 46
+y = 223
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "Bindings"
+txt_maxl = 16
+[[component]]
+name = "lbl7"
+type = "text"
+x = 46
+y = 250
+w = 76
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = "Icons"
+txt_maxl = 16
+[[component]]
+name = "val1"
+type = "text"
+x = 124
+y = 88
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+[[component]]
+name = "stat_title"
+type = "text"
+x = 16
+y = 67
+w = 54
+h = 18
+sta = 1
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = " Status"
+txt_maxl = 9
+[[component]]
+name = "tm_status"
+type = "timer"
+tim = 1000
+
+[[component]]
+name = "bt_reboot"
+type = "dual-state-button"
+sendkey = 3
+x = 180
+y = 36
+w = 80
+h = 30
+picc = "picture-0033"
+picc2 = "picture-0034"
+bco2 = "#2192ff"
+txt = "Reboot"
+txt_maxl = 6
+
+[[component]]
+name = "tmp_baudrate"
+type = "variable"
+sta = 1
+txt = ""
+txt_maxl = 8
+
+[[component]]
+name = "counter"
+type = "variable"
+
+[[component]]
+name = "tm_esphome"
+type = "timer"
+tim = 1000
+
+[[component]]
+name = "va0"
+type = "variable"
+sta = 1
+txt = ""
+txt_maxl = 12
+
+[[component]]
+name = "va1"
+type = "variable"
+sta = 1
+txt = ""
+txt_maxl = 300
+
+[[component]]
+name = "tm_display_ack"
+type = "timer"
+tim = 1000
+
+[[component]]
+name = "button_back"
+type = "button"
+sendkey = 3
+x = 262
+y = 0
+w = 58
+h = 48
+sta = 1
+style = 0
+font = "font-08"
+bco = "#1a23b0"
+bco2 = "#1a23b0"
+pco = "#ffffff"
+txt = ""
+txt_maxl = 3
+
+[[component]]
+name = "val2"
+type = "text"
+x = 124
+y = 115
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "val3"
+type = "text"
+x = 124
+y = 142
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "val4"
+type = "text"
+x = 124
+y = 169
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "val5"
+type = "text"
+x = 124
+y = 196
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "val6"
+type = "text"
+x = 124
+y = 223
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "val7"
+type = "text"
+x = 124
+y = 250
+w = 182
+h = 26
+sta = 1
+font = "font-00"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 0
+ycen = 1
+txt = ""
+txt_maxl = 32
+
+[[component]]
+name = "mark1"
+type = "text"
+x = 18
+y = 88
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark2"
+type = "text"
+x = 18
+y = 115
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark3"
+type = "text"
+x = 18
+y = 142
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark4"
+type = "text"
+x = 18
+y = 169
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark5"
+type = "text"
+x = 18
+y = 196
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark6"
+type = "text"
+x = 18
+y = 223
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "mark7"
+type = "text"
+x = 18
+y = 250
+w = 26
+h = 26
+sta = 1
+font = "SarasaGothicSC-Regular"
+bco = "#1a23b0"
+pco = "#ffffff"
+xcen = 1
+ycen = 1
+txt = ""
+txt_maxl = 5
+
+[[component]]
+name = "hs_blueprint"
+type = "hotspot"
+sendkey = 3
+x = 18
+y = 196
+w = 288
+h = 26
+
+[[component]]
+name = "hs_icon_names"
+type = "hotspot"
+sendkey = 3
+x = 18
+y = 250
+w = 288
+h = 26

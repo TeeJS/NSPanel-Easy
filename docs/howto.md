@@ -13,15 +13,14 @@ You can write a short message with your findings, and we'll include it here.
 Below are the topics covered in this document, each with relevant tips and solutions.
 
 1. [How do I create "Issues" when I have a problem](#how-to-create-issues-when-i-have-a-problem)
-2. [Update Blueprint](#update-blueprint)
-3. [Update ESPHome](#update-esphome)
-4. [Update TFT](#update-tft)
-5. [Notification via HA](#notification-via-ha)
-6. [Climate control with relays](#climate-control-with-relays)
-7. [Call a page directly](#call-a-page-directly)
-8. [Play RTTTL Sound](#play-rtttl-sound)
-9. [Start automations via Input_Boolean](#start-automations-via-input_boolean)
-10. [Updating Wi-Fi and OTA passwords in ESPHome with this project](#updating-wi-fi-settings-and-ota-passwords-in-esphome-with-this-project)
+2. [Update NSPanel Easy](#update-nspanel-easy)
+3. [Notification via HA](#notification-via-ha)
+4. [Climate control with relays](#climate-control-with-relays)
+5. [Call a page directly](#call-a-page-directly)
+6. [Play RTTTL Sound](#play-rtttl-sound)
+7. [Start automations via Input_Boolean](#start-automations-via-input_boolean)
+8. [Updating Wi-Fi and OTA passwords in ESPHome with this project](#updating-wi-fi-settings-and-ota-passwords-in-esphome-with-this-project)
+9. [Keep the panel events out of the recorder](#keep-the-panel-events-out-of-the-recorder)
 
 ## How to create "issues" when I have a problem
 
@@ -85,57 +84,68 @@ use_blueprint:
     left_button_name: Test 2
 ```
 
-## Update Blueprint
+## Update NSPanel Easy
 
-> [!IMPORTANT]
-> To install a new version of the NSPanel, the Blueprint, ESPHome and the TFT must be updated!
+Updating a running panel takes three steps, always in this order:
 
-1. In Home Assistant, go to Settings > Automation & Scenes, select the tab Blueprints and find the blueprint named "NSPanel Configuration"
-2. Click the 3-dot menu and select "Re-import blueprint":
+1. [Update ESPHome](#update-esphome) - install the new firmware on your panel.
+2. [Update TFT](#update-tft) - usually automatic, nothing to do.
+3. [Update Blueprint](#update-blueprint) - re-import the Blueprint in Home Assistant.
 
-    ![image](pics/ha_blueprint_dashboard_reimport.png)
-3. Click "Re-import" button:
+With the default configuration (`ref: latest`), each step always installs the latest release.
+You do not need to edit your ESPHome configuration.
 
-    ![image](pics/ha_blueprint_dashboard_reimport_confirm.png)
-4. The new Blueprint is now available.
-Settings that have already been made are adopted.
-5. Please review the blueprint settings (under Automations tab) for new settings available with the new version.
-
-## Update ESPHome
 <!-- markdownlint-disable MD028 -->
-> [!IMPORTANT]
-> To install a new version of the NSPanel, the Blueprint, ESPHome and the TFT must be updated!
+> [!NOTE]
+> Here, "ESPHome" means the NSPanel Easy firmware running on your panel, which you install from ESPHome Device Builder.
+> It is not the ESPHome Device Builder add-on itself. That one only needs updating when it is older than the
+> [minimum version required](version_compatibility.md).
 
-> [!IMPORTANT]
-> These instructions are for updating a panel where an older version of these files are already installed.
+> [!TIP]
+> If you update the Blueprint first, nothing breaks: the Blueprint pauses the panel and creates a notification
+> until the firmware is updated. Just finish the remaining steps.
+> The version notification clears itself once everything is up to date.
 <!-- markdownlint-enable MD028 -->
 
-These are the steps to flash your panel with an updated version from this project:
+### Update ESPHome
 
-1. Go to the ESPHome dashboard (in your Home Assistant) and find the device you want to update.
-    Then click the 3-dot menu and select the option "Clean Build Files" to make sure you clean-up your system from the previous versions files:
+1. Go to ESPHome Device Builder (in your Home Assistant) and find your panel.
+    Click the 3-dot menu and select **Clean Build Files**, so the new version is downloaded:
     ![Clean Build Files menu](pics/esphome_dashboard_clean_build_files.png)
 
-2. When the clean-up process is done, click on **Install** button:
+2. When the clean-up is done, click the **Install** button:
     ![Install button on Clean Build Files dialog](pics/esphome_dashboard_clean_build_files_install_button.png)
 
-3. As your panel is probably already connected to the Wi-Fi, you may select to install **Wirelessly**,
-    as it is much easier and you don't have to disassemble your panel.
+3. Select **Wirelessly**:
     ![image](pics/esphome_dashboard_install_wirelessly.png)
 
-The new firmware will be built and then flashed to your panel, which will restart at the end of this process and start sending logs again:
+The new firmware is built and installed on your panel, which restarts at the end:
 
 ![image](pics/esphome_dashboard_install_completed.png)
 
-## Update TFT
->
-> [!IMPORTANT]
-> These instructions are for updating a panel where an older version of these files are already installed.
+### Update TFT
 
-1. Go to _**Settings --> Devices & services --> Integrations**_, select the display under the ESPHome integration.
-2. Select the "**Update TFT Display - Model**" accordingly, under **Configuration**.
-3. Press the button "**Update TFT Display**".
-4. The display starts the update process and then restarts.
+Usually there is nothing to do: about one minute after the panel restarts with the new firmware,
+it detects that the display needs a new TFT file and uploads it automatically.
+The display shows the upload progress and restarts when done. Do not power off the panel during the upload.
+
+If the upload does not start (for example, when automatic upload is disabled), start it manually:
+
+1. Go to **Settings** > **Devices & services** > **ESPHome** and select your panel.
+2. Under **Configuration**, press **Update TFT display**.
+
+### Update Blueprint
+
+1. In Home Assistant, go to **Settings** > **Automations & scenes**, select the tab **Blueprints**
+    and find the blueprint named "**NSPanel Easy Configuration**".
+2. Click the 3-dot menu and select **Re-import blueprint**:
+
+    ![image](pics/ha_blueprint_dashboard_reimport.png)
+3. Click the **Re-import** button:
+
+    ![image](pics/ha_blueprint_dashboard_reimport_confirm.png)
+4. Done. Your existing settings are kept.
+    New settings may be available, so it is worth reviewing your panel's automation.
 
 ## Notification via HA
 
@@ -221,13 +231,17 @@ The following action enables this functionality:
 
 ### Basic Pages
 
-To open a specific page, you can utilize the `esphome.xxxxxx_command` action.
+To open a specific page, send the Nextion `page` command with the `esphome.xxxxx_component_text_list` action,
+targeting the `command` memory variable.
 Here's an example that demonstrates how to open the `home` page:
 
 ```yaml
-action: esphome.xxxxx_command
+action: esphome.xxxxx_component_text_list
 data:
-  cmd: page home
+  page: mem
+  id: command
+  txt_list:
+    - page home
 ```
 
 Currently, the following pages can be accessed using this method:
@@ -248,13 +262,16 @@ Currently, the following pages can be accessed using this method:
 For instance, to directly navigate to button page 2, replace `home` in the command with `buttonpage02`:
 
 ```yaml
-action: esphome.xxxxx_command
+action: esphome.xxxxx_component_text_list
 data:
-  cmd: page buttonpage02
+  page: mem
+  id: command
+  txt_list:
+    - page buttonpage02
 ```
 
 > [!NOTE]
-> For more details about this action call, please refer to our [API documentation](api.md#command-action-command).
+> For more details about this action call, please refer to our [API documentation](api.md#component-text-list-action-component_text_list).
 
 ### Entity-Specific Pages
 
@@ -289,10 +306,20 @@ To open this page, you have two options:
     The `reset_timer` parameter allows you to control the **Timeout sleep timer**.
     Setting it to `true` resets the timer, while `false` continues counting down from the current value.
 
+   > [!IMPORTANT]
+   > The `wake_up` action is not registered by default. To enable it, add `include_action_wake_up: true` to the substitutions in your ESPHome YAML.
+   > See [Reducing Registered API Actions](install.md#reducing-registered-api-actions) for details.
+
+> [!NOTE]
+> While Home Assistant is disconnected, the panel wakes up to the home page if the selected wake-up page needs Home Assistant.
+> See [Feedback when Home Assistant is unavailable](customization.md#feedback-when-home-assistant-is-unavailable).
+
 The **Wake-up** action differs from a normal page call in that it only opens the wake-up page if the panel is in sleep mode.
 If the panel is already active, the current page remains displayed.
 This feature is particularly useful in conjunction with a motion sensor to wake up your panel automatically.
 By repeatedly calling this action whenever motion is detected, the panel can be either woken up or have its sleep timeout timer reset (if `reset_timer` is set to `true`).
+For binary sensors in Home Assistant, the Blueprint's [Wake-up sensors](blueprint.md#wake-up-sensors-optional) setting does this without an automation.
+It also keeps the panel on while a sensor is `On`.
 
 > [!NOTE]
 > For more details about this action call, please refer to our [API documentation](api.md#wake-up-action-wake_up).
@@ -332,9 +359,13 @@ In the last step, assign the trigger to a button in the Panel Config.
 
 ### Overview
 
-When you update your Wi-Fi password in a device with firmware from our project,
-it's important to remember that the `wifi_password` substitution is used for both Wi-Fi and OTA updates (and a few more places that are not relevant now).
-Failing to update both simultaneously can lead to connection issues.
+The OTA password is set by the `ota_password` substitution, which is blank by default.
+If your panel uses the [OTA encryption](customization.md#ota-encryption), a blank `ota_password` or a password of its own, changing the Wi-Fi password does not affect the OTA updates:
+change the `wifi_ssid` and `wifi_password` substitutions, flash your device, and then update your access point.
+
+If your `ota_password` is set to `${wifi_password}` (as suggested in the migration guide),
+the OTA password also changes with the Wi-Fi password, so both must be updated together, as described below.
+Failing to do so can lead to connection issues.
 
 ### Step-by-Step Guide
 
@@ -352,9 +383,6 @@ Failing to update both simultaneously can lead to connection issues.
            then:
              - lambda: |-
                  id(ota_std).set_auth_password("Your new Wi-Fi password");
-     ota:
-       - id: !extend ota_std
-         password: "Your current Wi-Fi password"
      ```
 
    * Flash your device.
@@ -392,3 +420,32 @@ If you've already changed your Wi-Fi network settings, this step will fail.
 
 By carefully updating both your Wi-Fi settings and OTA passwords in your ESPHome configuration, you can avoid connection issues.
 Remember to always back up your configuration and be prepared to use a serial connection if Wi-Fi connectivity is lost.
+
+## Keep the panel events out of the recorder
+
+The panels talk to the Blueprint through `esphome.nspanel_easy` events, and the Blueprint asks itself to render a page again
+with `nspanel_easy_page_refresh_request` events. Home Assistant's recorder stores every event by default, so with several
+panels these events can be among the most stored ones in your database.
+
+They are only messages between the panel and the Blueprint, so you can leave them out of the recorder in your
+`configuration.yaml`:
+
+```yaml
+recorder:
+  exclude:
+    event_types:
+      - esphome.nspanel_easy
+      - nspanel_easy_page_refresh_request
+```
+
+If your `configuration.yaml` already has a `recorder:` section, add the `exclude` lines to it instead of adding a second
+`recorder:` key. If it already has an `event_types` list under `exclude`, add only the two event types to that list.
+
+Restart Home Assistant to apply the change.
+
+> [!NOTE]
+> The exclusion changes only what is stored in the database. The events still reach the Blueprint, so the panels work as
+> before. Excluded events are no longer shown in the logbook, and events already stored are removed only by the recorder's
+> regular purge (`purge_keep_days`).
+
+More information: <https://www.home-assistant.io/integrations/recorder/>

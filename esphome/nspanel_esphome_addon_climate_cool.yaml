@@ -17,9 +17,9 @@ substitutions:
   temp_min: ${60 if TEMP_UNIT_IS_FAHRENHEIT else 15}
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_ADDON_CLIMATE_COOL
+  build_flags:
+    - -D NSPANEL_EASY_ADDON_CLIMATE_COOL
+    - -D NSPANEL_EASY_ADDON_CLIMATE_ONOFF  # On/off control; checked by the PID add-ons, which share the selector flags
 
 climate:
   - id: !extend thermostat_embedded

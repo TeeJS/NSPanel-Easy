@@ -67,6 +67,11 @@ substitutions:
 > [!NOTE] Setting OTA to use WiFi is only necessary if you are migrating wirelessly.
 > When migrating via USB/TTL you can freely select your OTA password or leave without one.
 
+After the migration works, we recommend switching to the [OTA encryption](customization.md#ota-encryption),
+which also removes the ESPHome warning `'ota' password wastes significant flash and RAM`.
+Do this as a separate step after the migration, not as part of it.
+If your panel doesn't use the [API encryption](customization.md#api-encryption) yet, adding it may require removing and re-adding the device in Home Assistant.
+
 #### Language
 
 Language is no longer selected in the Blueprint. You must now set it as a substitution
@@ -359,8 +364,10 @@ and you'll now receive updates from the new repository.
 ### What's next?
 
 - **Check for new features** in the
-  [NSPanel Easy documentation](../README.md).
+  [NSPanel Easy documentation](index.md).
 - **Review the Blueprint settings** for any new options available with NSPanel Easy.
+- **Consider keeping the panel events out of the recorder**, so they don't fill your Home Assistant database.
+  See [Keeping the Panel Events Out of the Recorder](install.md#keeping-the-panel-events-out-of-the-recorder-optional).
 - **Join the community** on [Discord](https://discord.gg/KyVPd33znv)
   if you need help or want to share your setup.
 - **Report issues or request features** on

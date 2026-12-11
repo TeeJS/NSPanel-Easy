@@ -14,6 +14,8 @@ substitutions:
   nextion_update_url: ""
   upload_tft_automatically: true
   upload_tft_wait_ms_after_setup: 65432  # 65sec - To avoid triggering a reboot before boot is flagged as good
+  tft_upload_http_timeout: 10s
+  tft_upload_watchdog_timeout: 15s
   ##############################################
   TAG_UPLOAD_TFT: "nspanel.addon.upload_tft"
   DISPLAY_MODES_BLANK_TEXT: ${DISPLAY_MODES.BLANK.TEXT}
@@ -92,10 +94,9 @@ packages:
   button_scan_baud_rate: ${ _pkg_button_scan_baud_rate if include_button_scan_baud_rate else {} }
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_ADDON_UPLOAD_TFT
-      - -D NSPANEL_EASY_ADDON_UPLOAD_TFT_AUTOMATICALLY=${1 if upload_tft_automatically else 0}
+  build_flags:
+    - -D NSPANEL_EASY_ADDON_UPLOAD_TFT
+    - -D NSPANEL_EASY_ADDON_UPLOAD_TFT_AUTOMATICALLY=${1 if upload_tft_automatically else 0}
 
 button:
   ##### UPDATE TFT DISPLAY #####
@@ -113,8 +114,8 @@ button:
 display:
   - id: !extend disp1
     exit_reparse_on_start: true
-    tft_upload_http_timeout: 10s
-    tft_upload_watchdog_timeout: 15s
+    tft_upload_http_timeout: ${tft_upload_http_timeout}
+    tft_upload_watchdog_timeout: ${tft_upload_watchdog_timeout}
     tft_url: "http://unused"  # This is an intentional placeholder URL and will be replaced dynamically
     on_setup:
       then:
@@ -143,6 +144,30 @@ display:
             #endif  // NSPANEL_EASY_ADDON_UPLOAD_TFT_AUTOMATICALLY
 
 script:
+  ##### Stops the Bluetooth scan and releases the proxy's connections before the TFT upload #####
+  - id: upload_tft_quiesce_bluetooth
+    mode: single
+    then:
+      - lambda: |-
+          #ifdef USE_ESP32_BLE_TRACKER
+          // Stop scanning and disable continuous scan, so the tracker stops promoting clients
+          auto *tracker = esp32_ble_tracker::global_esp32_ble_tracker;
+          if (tracker != nullptr and tracker->scan_running()) {
+            ESP_LOGD("${TAG_UPLOAD_TFT}", "Stopping Bluetooth scan");
+            tracker->stop_scan();
+          }  // if (scanning)
+          #endif  // USE_ESP32_BLE_TRACKER
+          #ifdef USE_BLUETOOTH_PROXY
+          // Drop the Home Assistant subscription: without a subscriber, the proxy
+          // disconnects all its connections on every loop (including links that
+          // were still connecting, once they are established)
+          auto *proxy = bluetooth_proxy::global_bluetooth_proxy;
+          if (proxy != nullptr and proxy->get_api_connection() != nullptr) {
+            ESP_LOGD("${TAG_UPLOAD_TFT}", "Releasing Bluetooth proxy connections");
+            proxy->unsubscribe_api_connection(proxy->get_api_connection());
+          }  // if (subscribed)
+          #endif  // USE_BLUETOOTH_PROXY
+
   - id: !extend action_component_text
     then:
       - lambda: |-
@@ -159,11 +184,19 @@ script:
       - lambda: |-
           // Automatic upload is enabled
           #if NSPANEL_EASY_ADDON_UPLOAD_TFT_AUTOMATICALLY
-            // Return if the current TFT already meets the minimum required version
-            if (tft_ver_gte(version_tft->state, "${min_tft_version}")) {
-              ESP_LOGV("${TAG_UPLOAD_TFT}", "Supported version");
-              return;
-            }
+            // The TFT is updated whenever its version differs from the firmware version, as the firmware
+            // downloads the TFT from its own release tag. Below the minimum version the update is required.
+            const bool below_min_version = !tft_ver_gte(version_tft->state, "${min_tft_version}");
+            if (!below_min_version) {
+              if (version_tft->state == "${version}") {
+                ESP_LOGV("${TAG_UPLOAD_TFT}", "TFT matches the firmware version");
+                return;
+              }
+              if (version_tft->state == "${TFT_VERSION_DEV}") {
+                ESP_LOGD("${TAG_UPLOAD_TFT}", "Development TFT kept");
+                return;
+              }
+            }  // if (!below_min_version)
 
             // Only proceed when a standard TFT is selected (indices 1+)
             if (!display_valid || display_model->current_option() == "${DISPLAY_MODES_BLANK_TEXT}") {
@@ -171,7 +204,24 @@ script:
               return;
             }
 
-            ESP_LOGI("${TAG_UPLOAD_TFT}", "Auto updating TFT from '%s' to '${min_tft_version}'", version_tft->state.c_str());
+            // check_versions runs several times during boot; one upload sequence is enough
+            if (system_flags.tft_upload_active || upload_tft->is_running()) {
+              ESP_LOGV("${TAG_UPLOAD_TFT}", "TFT upload already started");
+              return;
+            }
+
+            if (!below_min_version) {
+              // A TFT that never matches (e.g. a custom TFT or URL) must not be uploaded on every boot
+              if (!tft_auto_upload_allowed("${version}")) {
+                ESP_LOGW("${TAG_UPLOAD_TFT}", "TFT version '%s' differs from the firmware, but it was already "
+                                              "uploaded for this firmware version; press 'Update TFT display' to "
+                                              "upload it again", version_tft->state.c_str());
+                return;
+              }
+              tft_auto_upload_register("${version}", false);
+            }  // if (!below_min_version)
+
+            ESP_LOGI("${TAG_UPLOAD_TFT}", "Auto updating TFT from '%s' to '${version}'", version_tft->state.c_str());
             upload_tft->execute("");
           #else  // Automatic upload is disabled
             ESP_LOGV("${TAG_UPLOAD_TFT}", "Auto updating is disabled");
@@ -194,7 +244,7 @@ script:
           ESP_LOGD("${TAG_UPLOAD_TFT}", "Nextion status:");
           ESP_LOGD("${TAG_UPLOAD_TFT}", "  Is detected: %s", YESNO(disp1->is_detected()));
           ESP_LOGD("${TAG_UPLOAD_TFT}", "  Is setup:    %s", YESNO(disp1->is_setup()));
-          ESP_LOGD("${TAG_UPLOAD_TFT}", "  Queue size:  %d", disp1->queue_size());
+          ESP_LOGD("${TAG_UPLOAD_TFT}", "  Queue size:  %zu", disp1->queue_size());
 
   - id: nextion_upload
     mode: single
@@ -206,7 +256,29 @@ script:
             - lambda: return (disp1->queue_size() < 1) and (tf_uart->available() < 1);
           timeout: 10s
       - delay: 2s
+      # A manual upload can start before the display was ever detected (e.g. a
+      # TFT at another rate during the first seconds after boot). Find the
+      # display's rate first, otherwise the upload would be sent blindly.
+      - if:
+          condition:
+            - lambda: return disp1->is_detected();
+          then:
+            - lambda: |-
+                ESP_LOGD("${TAG_UPLOAD_TFT}", "Display detected - no baud rate scan needed");
+          else:
+            - lambda: |-
+                ESP_LOGW("${TAG_UPLOAD_TFT}", "Display not detected - scanning baud rates before upload");
+            - script.execute:
+                id: baud_scan
+                target_rate: 0
+            - script.wait: baud_scan
       - lambda: |-
+          if (!disp1->is_detected() && !system_flags.baud_scan_success) {
+            ESP_LOGE("${TAG_UPLOAD_TFT}", "TFT upload aborted: display not responding at any baud rate");
+            tft_upload_result = false;
+            return;
+          }
+
           // Always upload at the currently negotiated rate. The new TFT will
           // enforce ${BAUD_RATE} on its next boot regardless of the upload rate.
           const uint32_t upload_baud = tf_uart->get_baud_rate();
@@ -296,10 +368,8 @@ script:
               "${DISPLAY_MODES.EU.FILE}",            // 0: NSPanel EU
               "${DISPLAY_MODES.US.FILE}",            // 1: NSPanel US
               "${DISPLAY_MODES.US_LAND.FILE}",       // 2: NSPanel US Landscape
-              "${DISPLAY_MODES.BLANK.FILE}",         // 3: NSPanel Blank
-              "${DISPLAY_MODES.EASY_EU.FILE}",       // 4: NSPanel Easy EU
-              "${DISPLAY_MODES.EASY_US.FILE}",       // 5: NSPanel Easy US
-              "${DISPLAY_MODES.EASY_US_LAND.FILE}",  // 6: NSPanel Easy US Landscape
+              "${DISPLAY_MODES.US_LAND_LEFT.FILE}",  // 3: NSPanel US Landscape (buttons on the left)
+              "${DISPLAY_MODES.BLANK.FILE}",         // 4: NSPanel Blank
             };
             static const size_t FILENAMES_COUNT = sizeof(FILENAMES) / sizeof(FILENAMES[0]);
 
@@ -328,18 +398,39 @@ script:
             - lambda: return !display_valid;
           timeout: 1s
 
+      # Quiesce Bluetooth before tearing the stack down.
+      # A GATT link that is open (or opening) when esp32_ble dismantles Bluedroid
+      # blocks the teardown long enough to trigger the task watchdog.
+      # Repeated during the wait: Home Assistant reconnecting meanwhile subscribes the proxy again, and a client
+      # still connecting only disconnects once its link is up. Skipped, with no wait, without Bluetooth.
+      - if:
+          condition:
+            - lambda: |-
+                #if defined(USE_ESP32_BLE_TRACKER) || defined(USE_BLUETOOTH_PROXY)
+                return true;
+                #else
+                return false;
+                #endif
+          then:
+            - repeat:
+                count: 6
+                then:
+                  - script.execute: upload_tft_quiesce_bluetooth
+                  - delay: 500ms
+
+      # Stop Bluetooth stack if present
       # Stop Bluetooth stack if present
       - lambda: |-
           // Stop Bluetooth stack to free memory for TFT upload
           #ifdef USE_ESP32_BLE
           ESP_LOGI("${TAG_UPLOAD_TFT}", "Stopping Bluetooth stack to free memory for TFT upload");
-          ESP_LOGI("${TAG_UPLOAD_TFT}", "Free heap before: %u bytes, largest block: %u bytes",
+          ESP_LOGI("${TAG_UPLOAD_TFT}", "Free heap before: %" PRIu32 " bytes, largest block: %zu bytes",
                                         esp_get_free_heap_size(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
-          // Hide Bluetooth icon on page "home"
-          disp1->send_command("vis_bt_icon=0");
-          if (current_page_id == get_page_id("home")) disp1->hide_component(hmi::home::BT_ICON.name);
+          action_component_visibility->execute("home", "bt_icon", false);  // Hide Bluetooth icon on page "home"
 
+          // Once more right before the teardown, in case Home Assistant reconnected during the last wait
+          upload_tft_quiesce_bluetooth->execute();
           // Disable BLE stack
           if (esp32_ble::global_ble != nullptr) {
             ESP_LOGI("${TAG_UPLOAD_TFT}", "Disabling BLE stack");
@@ -349,9 +440,11 @@ script:
       - wait_until:
           condition:
             - lambda: |-
-                // Wait up to 5s to the stack being disabled
+                // Wait for the controller to be fully deinitialized, not just for the
+                // component to leave the ACTIVE state — is_active() turns false as soon
+                // as disable() is requested, while the teardown happens in a later loop.
                 #ifdef USE_ESP32_BLE
-                return (esp32_ble::global_ble == nullptr || !esp32_ble::global_ble->is_active());
+                return nspanel_easy::bt_controller_is_idle();
                 #else
                 return true;
                 #endif  // USE_ESP32_BLE
@@ -359,18 +452,16 @@ script:
       - lambda: |-
           // Release BT memory back to the heap — not done by disable().
           // Required to reclaim RAM for the TFT upload.
-          #ifdef USE_BLUETOOTH_PROXY
+          #ifdef USE_ESP32_BLE
           ESP_LOGD("${TAG_UPLOAD_TFT}", "Releasing Bluetooth memory (BTDM)");
-          esp_err_t err = esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+          const esp_err_t err = nspanel_easy::release_bt_memory();
           if (err == ESP_OK) {
             ESP_LOGI("${TAG_UPLOAD_TFT}", "Bluetooth memory released successfully");
           } else {
             ESP_LOGW("${TAG_UPLOAD_TFT}", "Bluetooth memory release failed: %s", esp_err_to_name(err));
           }
-          #endif  // USE_BLUETOOTH_PROXY
-          #ifdef USE_ESP32_BLE
-          ESP_LOGI("${TAG_UPLOAD_TFT}", "Free heap after: %u bytes, largest block: %u bytes",
-                                        esp_get_free_heap_size(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+          ESP_LOGI("${TAG_UPLOAD_TFT}", "Free heap after: %" PRIu32 " bytes, largest block: %zu bytes",
+                              esp_get_free_heap_size(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
           #endif  // USE_ESP32_BLE
 
       - lambda: |-
@@ -431,6 +522,9 @@ script:
           sprintf(update_msg, "Attempt #%d returned: %s", tft_upload_attempt,
                                                           tft_upload_result ? "Success!" : "FAILED");
           ESP_LOGD("${TAG_UPLOAD_TFT}", update_msg);
+          // A successful upload (automatic or manual) ends the automatic updates for this firmware version,
+          // so a TFT chosen by the user is not replaced on the next boot when its version differs
+          if (tft_upload_result) tft_auto_upload_register("${version}", true);
           ESP_LOGI("addon_upload_tft.script.upload_tft_attempt", "Restarting ESPHome");
           App.safe_reboot();
 
@@ -438,5 +532,4 @@ select:
   - id: !extend display_model
     options:
       - ${DISPLAY_MODES.BLANK.TEXT}
-      - ${DISPLAY_MODES.EASY_EU.TEXT}
 ...

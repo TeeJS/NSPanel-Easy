@@ -12,15 +12,34 @@ substitutions:
   ## Change only in your      ##
   ## local yaml substitutions ##
   ##############################
+  # SNTP servers (up to 3), separated by ";", as a second time source; blank (default) uses only Home Assistant
+  sntp_servers: ""
+  ##############################
   TAG_DATETIME: nspanel.datetime
   DATE_FORMAT_DEFAULT: "%A, %d.%m"
   TIME_FORMAT_DEFAULT: "%H:%M"
+  TIME_PLACEHOLDER: "--:--"  # Shown instead of the time while the clock is not set
+  _pkg_time_sntp:
+    time:
+      # Second time source: SNTP only needs Wi-Fi, so the clock becomes valid before the API connects
+      # (e.g. after a power loss, when the system time is not kept)
+      - id: time_sntp
+        platform: sntp
+        # A list is used as is; a string is split at ";"
+        servers: ${ sntp_servers if sntp_servers is not string else (sntp_servers.split(";") | map("trim") | select | list) }
+        on_time_sync:
+          then:
+            - lambda: |-
+                ESP_LOGD("${TAG_DATETIME}", "System clock synchronized (SNTP)");
+                refresh_datetime->execute();
 
+packages:
+  # SNTP as a second time source, only included when `sntp_servers` is set
+  time_sntp: ${ _pkg_time_sntp if sntp_servers | length > 0 else {} }
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_DATETIME
+  build_flags:
+    - -D NSPANEL_EASY_DATETIME
 
 script:
   - id: new_minute
@@ -28,12 +47,7 @@ script:
     then:
       - lambda: |-
           refresh_datetime->execute();
-          refresh_hardware_buttons_bars->execute(3);
-          refresh_wifi_icon->execute();
-
-  - id: !extend page_home
-    then:
-      - script.execute: refresh_datetime
+          refresh_wifi_icon->execute(false);
 
   - id: refresh_datetime
     mode: restart
@@ -41,12 +55,71 @@ script:
       - lambda: |-
           if (system_flags.tft_upload_active) return;  // Do not refresh if uploading TFT
 
+          // Screensaver time. With font 12 on the US model it is stacked: hour, minute and meridiem each in their
+          // own component, so every line is centered on its own (Nextion aligns the lines of a multi-line text
+          // to the left of the widest one). Otherwise the whole time goes to `text`.
+          //   full: the time as shown on one line (meridiem included)
+          //   bare: the time without the meridiem
+          //   meridiem: the meridiem text, empty when the format has none
+          const auto screensaver_show = [](const std::string &full, const std::string &bare, const char *meridiem) {
+            // The stacked components are hidden by the page on load; they are hidden here only when the layout
+            // changes while the page is shown, so a panel not using them never addresses them
+            static bool stacked_shown = false;
+            // TeeJS fork: the screensaver time is always one horizontal line, so the stacked layout is never used
+            static constexpr bool FORK_SINGLE_LINE = true;
+            if (FORK_SINGLE_LINE || id(screensaver_display_time_font) != 12 ||
+                display_model->current_option() != "${DISPLAY_MODES.US.TEXT}") {
+              if (stacked_shown) {
+                disp1->hide_component("time_hour");
+                disp1->hide_component("time_minute");
+                disp1->hide_component("time_meridiem");
+                stacked_shown = false;
+              }  // if stacked shown before
+              disp1->set_component_text("text", full.c_str());
+              disp1->show_component("text");
+              return;
+            }  // if not stacked layout
+
+            // Hour up to the first separator (":", "." or " "), minute after it
+            const size_t split = bare.find_first_of(":. ");
+            const std::string hour = bare.substr(0, split);
+            std::string minute;
+            if (split != std::string::npos) {
+              minute = bare.substr(split);
+              const size_t start = minute.find_first_not_of(":. ");
+              minute = (start == std::string::npos) ? "" : minute.substr(start);
+            }  // if separator found
+
+            stacked_shown = true;
+            disp1->hide_component("text");
+            disp1->set_component_text("time_hour", hour.c_str());
+            disp1->show_component("time_hour");
+            disp1->set_component_text("time_minute", minute.c_str());
+            disp1->show_component("time_minute");
+            if (meridiem[0] != '\0') {
+              disp1->set_component_text("time_meridiem", meridiem);
+              disp1->show_component("time_meridiem");
+            } else {
+              disp1->hide_component("time_meridiem");
+            }  // if meridiem
+          };
+
           // Time
           ESPTime now = id(time_provider).now();
           if (!now.is_valid()) {
+            // No clock yet, e.g. after a power loss without Home Assistant or SNTP: show a placeholder
+            // instead of leaving the time blank, so the panel doesn't look broken (#735)
             ESP_LOGW("${TAG_DATETIME}", "refresh_datetime: time provider not yet synchronized");
+            if (id(screensaver_display_time) && current_page_id == get_page_id("screensaver") &&
+                !system_flags.display_start_hold) {
+              const std::string placeholder = "${TIME_PLACEHOLDER}";
+              screensaver_show(placeholder, placeholder, "");
+            }  // if screensaver showing the time
+            disp1->set_component_text("home.meridiem", " ");
+            disp1->set_component_text("home.time", "${TIME_PLACEHOLDER}");
+            disp1->set_component_text("home.date", " ");
             return;
-          }
+          }  // if (!now.is_valid())
 
           std::string time_format_str = id(mui_time_format);
 
@@ -61,20 +134,6 @@ script:
                                                             : "${LOCALIZATION[LANG].meridiem.pm}";
           const bool has_meridiem = (time_format_str.find("%p") != std::string::npos);
 
-          if (id(screensaver_display_time) and current_page_id == get_page_id("screensaver")) {
-            // Screensaver Phase 1: render the time on a single horizontal line.
-            // Drop the meridiem (%p) so "11:39 AM" becomes "11:39" and always fits
-            // the 320px width, and do NOT split ':'/spaces onto separate rows.
-            std::string time_format_str_sleep = time_format_str;
-            nspanel_easy::replace_all(time_format_str_sleep, "%p", "");
-            while (!time_format_str_sleep.empty() && time_format_str_sleep.front() == ' ')
-              time_format_str_sleep.erase(time_format_str_sleep.begin());
-            while (!time_format_str_sleep.empty() && time_format_str_sleep.back() == ' ')
-              time_format_str_sleep.pop_back();
-            disp1->set_component_text("text", now.strftime(time_format_str_sleep).c_str());
-            disp1->show_component("text");
-          }
-
           // Resolve %p for home page — strip from time string, set meridiem component separately
           // Trim both ends after replacement to avoid leading/trailing whitespace
           nspanel_easy::replace_all(time_format_str, "%p", "");
@@ -82,6 +141,13 @@ script:
             time_format_str.erase(time_format_str.begin());
           while (!time_format_str.empty() && time_format_str.back() == ' ')
             time_format_str.pop_back();
+
+          if (id(screensaver_display_time) && current_page_id == get_page_id("screensaver") &&
+              !system_flags.display_start_hold) {
+            // TeeJS fork: one horizontal line without the meridiem ("11:39 AM" is shown as "11:39"), so the time
+            // always fits the width of the display. `time_format_str` has the meridiem stripped and is trimmed.
+            screensaver_show(now.strftime(time_format_str), now.strftime(time_format_str), "");
+          }  // if screensaver showing the time
 
           disp1->set_component_text("home.meridiem", has_meridiem ? meridiem_text : " ");
           disp1->set_component_text("home.time", now.strftime(time_format_str).c_str());
@@ -166,6 +232,10 @@ script:
             return;
           }
           disp1->set_component_text(component.c_str(), date_string.c_str());
+
+  - id: !extend resync_display
+    then:
+      - script.execute: refresh_datetime
 
   - id: !extend stop_all
     then:

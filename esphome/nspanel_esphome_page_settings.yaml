@@ -24,9 +24,8 @@ display:
             }
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_PAGE_SETTINGS
+  build_flags:
+    - -D NSPANEL_EASY_PAGE_SETTINGS
 
 number:
   - id: !extend display_brightness
@@ -88,6 +87,9 @@ script:
     then:
       - lambda: |-
           if (current_page_id != get_page_id("settings")) return;
+          // The TFT fills the slider from its `brightness` variable; sent again here, in case it was not received yet
+          disp1->set_component_value("brightslider", static_cast<int>(display_brightness->state));
+          disp1->set_component_text_printf("bright_text", "%i%%", static_cast<int>(display_brightness->state));
           disp1->set_component_text("lbl_bright", "${LOCALIZATION[LANG].settings.bright}");
           disp1->set_component_text("lbl_dim", "${LOCALIZATION[LANG].settings.dim}");
 

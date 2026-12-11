@@ -13,8 +13,36 @@ substitutions:
   ## local yaml substitutions ##
   ##############################
   BOOT_EVENT_REPEAT_INTERVAL_MS: 10000
+  BOOT_SETTINGS_QUIET_MS: 15000  # A retry waits until the Blueprint has sent nothing for this long
+  # Time the boot waits for the Blueprint while Home Assistant is connected, before it goes on without it
+  BOOT_BLUEPRINT_WAIT_TIMEOUT_MS: 120000
+  # Without the end of the settings (`settings_end`), the panel requests them again after this delay, doubled on
+  # each new request (up to 8 times), and gives up after BOOT_SETTINGS_MAX_REQUESTS requests (#664)
+  BOOT_SETTINGS_RETRY_DELAY_MS: 30000
+  BOOT_SETTINGS_MAX_REQUESTS: 5
+  # The panels of an installation request their settings each in its own slot of this window (by their position
+  # among the panels, sent by the Blueprint and kept for the next boot), so they don't all request at once:
+  # at boot, and when the Blueprint tells that the settings changed. Random while the position is unknown.
+  BOOT_SETTINGS_STALE_MAX_DELAY_MS: 20000
+  # Position of this panel in the order the panels request things at the same time, from 0 (first, the most
+  # important panels), instead of the order the Blueprint finds. -1 for the Blueprint's order.
+  panel_order: '-1'
   BOOT_NEXTION_WAIT_TIMEOUT: 120s
   TAG_BOOT: nspanel.boot
+
+globals:
+  - id: panel_slot_saved  # count << 8 | index from the last settings, for the slot at the next boot; 0 unknown
+    type: uint16_t
+    restore_value: true
+    initial_value: '0'
+  - id: boot_settings_slot_pending  # The settings request at boot waits for this panel's slot
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: boot_settings_slot_deferred  # A full request came before the slot and is sent when it comes
+    type: bool
+    restore_value: false
+    initial_value: 'false'
 
 display:
   - id: !extend disp1
@@ -23,9 +51,8 @@ display:
         - script.execute: watchdog_round
 
 esphome:
-  platformio_options:
-    build_flags:
-      - -D NSPANEL_EASY_BOOT
+  build_flags:
+    - -D NSPANEL_EASY_BOOT
   on_boot:
     then:
       - script.execute: boot
@@ -46,35 +73,35 @@ script:
       - delay: 1s
       # This should be moved somewhere else
       - lambda: |-
-          boot_log->execute("Boot", "Starting sequence");
-          boot_log->execute("Boot", "Waiting for Wi-Fi");
+          ESP_LOGD("${TAG_BOOT}", "Boot: Starting sequence");
+          ESP_LOGD("${TAG_BOOT}", "Boot: Waiting for Wi-Fi");
           wait_for_wifi->execute();
       - script.wait: wait_for_wifi
 
       - lambda: |-
           if (wifi_component->is_connected()) {  // Wi-Fi connected
-            boot_log->execute("Boot", "Wi-Fi connected");
-            page_boot_show_ip->execute();
+            ESP_LOGD("${TAG_BOOT}", "Boot: Wi-Fi connected");
           } else {
-            boot_log->execute("Boot", "Wi-Fi NOT available");
+            ESP_LOGD("${TAG_BOOT}", "Boot: Wi-Fi NOT available");
           }
 
           wait_for_api->execute();
       - script.wait: wait_for_api
       - lambda: |-
           if (api_server->is_connected_with_state_subscription()) {
-            boot_log->execute("Boot", "API connected");
+            ESP_LOGD("${TAG_BOOT}", "Boot: API connected");
           } else {
-            boot_log->execute("Boot", "API not available");
+            ESP_LOGD("${TAG_BOOT}", "Boot: API not available");
           }
 
           // Wait for a response from the blueprint
           boot_request_blueprint_settings->execute("start");
+          blueprint_wait_start();  // Once per boot: the wait in the wrap-up shares this timeout
           wait_for_blueprint->execute();
       - script.wait: wait_for_blueprint
       - lambda: |-
           if (not system_flags.blueprint_ready) {
-            boot_log->execute("Boot", "Blueprint not available");
+            ESP_LOGD("${TAG_BOOT}", "Boot: Blueprint not available");
           }
 
           // Display settings
@@ -83,10 +110,14 @@ script:
 
       - lambda: |-
           // Wrap-up
-          boot_log->execute("Boot", "Wait to finish");
+          ESP_LOGD("${TAG_BOOT}", "Boot: Wait to finish");
           wait_for_wifi->execute();
-          wait_for_api->execute();
-          wait_for_blueprint->execute();
+          // Without Home Assistant, the API and the Blueprint were already waited for above. Waiting again
+          // would only delay a boot that completes with the settings stored on the panel (#516).
+          // With Home Assistant, this wait shares the timeout of the one above, so it ends at once if that expired.
+          if (api_server->is_connected_with_state_subscription()) {
+            wait_for_blueprint->execute();
+          }  // if (api_server->is_connected_with_state_subscription())
       - script.wait: wait_for_wifi
       - script.wait: wait_for_api
       - script.wait: wait_for_blueprint
@@ -95,10 +126,14 @@ script:
       - script.wait: boot_wrap_up
 
       - lambda: |-
-          set_brightness->execute(display_brightness->state);
-          boot_log->execute("Boot", "Jump to wake-up page");
-          wakeup->execute(true);
           system_flags.boot_completed = true;
+          refresh_wifi_icon->execute(false);  // Red from now on when a connection is missing
+          display_start_hold_release->execute();
+          ESP_LOGD("${TAG_BOOT}", "Boot: Jump to wake-up page");
+          // Not a user action: the display stays dimmed as during the boot (#485), unless it was touched
+          // meanwhile, and only returns to the regular brightness on a user action (#656)
+          brightness_auto_hold_arm(static_cast<uint8_t>(display_brightness->state));
+          wakeup->execute(true);
 
   - id: boot_critical_components
     mode: single
@@ -111,18 +146,34 @@ script:
     then:  # Critical components should subscribe themselves to this
       - lambda: |-
           ESP_LOGI("${TAG_BOOT}", "Starting boot early routines sequence");
+          static_assert(${panel_order} >= -1 and ${panel_order} <= 254, "panel_order must be from -1 to 254");
+          panel_order_override = ${panel_order};
+          // The position from the last settings: the settings request at boot already waits for this panel's slot
+          blueprint_panel_count = static_cast<uint8_t>(id(panel_slot_saved) >> 8);
+          blueprint_panel_index = static_cast<uint8_t>(id(panel_slot_saved) & 0xFF);
+          if (blueprint_panel_count > 0 and panel_slot_wait_ms(0, ${BOOT_SETTINGS_STALE_MAX_DELAY_MS}) > 0) {
+            id(boot_settings_slot_pending) = true;
+            boot_settings_slot->execute();
+          }  // if (a slot to wait for)
 
-  - id: boot_log
-    mode: queued
-    max_runs: 3
-    parameters:
-      category: string
-      log_message: string
+  # Holds the settings request at boot until this panel's slot, counted from the connection to Home Assistant.
+  # A full request made before that is sent when the slot comes.
+  - id: boot_settings_slot
+    mode: single
     then:
+      - wait_until:
+          condition:
+            lambda: return api_server->is_connected_with_state_subscription();
+      - delay: !lambda |-
+          const uint32_t wait_ms = panel_slot_wait_ms(0, ${BOOT_SETTINGS_STALE_MAX_DELAY_MS});
+          ESP_LOGD("${TAG_BOOT}", "Settings: requesting in %" PRIu32 " ms", wait_ms);
+          return wait_ms;
       - lambda: |-
-          ESP_LOGD("${TAG_BOOT}", "%s: %s", category.c_str(), log_message.c_str());
-      # Extended by:
-      # - page_boot
+          id(boot_settings_slot_pending) = false;
+          if (id(boot_settings_slot_deferred)) {
+            id(boot_settings_slot_deferred) = false;
+            boot_request_blueprint_settings->execute("setup");
+          }  // if (a request waited for the slot)
 
   - id: boot_nextion
     mode: single
@@ -134,7 +185,7 @@ script:
       - lambda: |-
           if (!disp1->is_setup()) boot_nextion->stop();
           // Display settings
-          boot_log->execute("Boot", "Sending display settings");
+          ESP_LOGD("${TAG_BOOT}", "Boot: Sending display settings");
           disp1->send_command_printf("brightness=%i",       int(display_brightness->state));
           disp1->send_command_printf("brightness_dim=%i",   int(display_dim_brightness->state));
           disp1->send_command_printf("brightness_sleep=%i", int(display_sleep_brightness->state));
@@ -152,14 +203,192 @@ script:
       step: string
     then:
       - lambda: |-
-          if (system_flags.blueprint_ready) return;
+          // Only the panel requests its settings (#664). "start" asks for the Blueprint version only, so it is
+          // always sent. A full request is only sent while the settings are needed: once requested, the panel
+          // waits for their end (`settings_end`), and `blueprint_settings_timeout` requests them again without it.
+          // A display that restarts loses what was sent to it. Only a "display_ack" once the display is set up is
+          // a restart (as in its handler): before that, the display repeats it until it is set up. "setup" comes
+          // once per ESPHome run, so never from a restart.
+          if (step == "display_ack" and disp1->is_setup()) {
+            if (blueprint_settings_state == BlueprintSettingsState::COMPLETE or
+                blueprint_settings_state == BlueprintSettingsState::FAILED) {
+              blueprint_settings_state = BlueprintSettingsState::NEEDED;
+              blueprint_settings_requests = 0;
+            } else if (blueprint_settings_state == BlueprintSettingsState::PENDING) {
+              // Not a second send in parallel: requested again once the send in progress ends
+              blueprint_settings_resend = true;
+            }  // if (blueprint_settings_state)
+          }  // if (display restarted)
+          if (step != "start" and blueprint_settings_state != BlueprintSettingsState::NEEDED) return;
           static uint32_t last_boot_event_fired = 0;
+          // Last full request (every step but "start", which the Blueprint answers with the version only)
+          static uint32_t last_full_request_fired = 0;
+          // Set when a full request (every step but "start") was sent while no client was connected.
+          // ESPHome drops such events, and the Blueprint answers "start" with the version only.
+          static bool full_request_lost = false;
           const uint32_t now = App.get_loop_component_start_time();
-          if (step != "start" &&
+          // "start" opens the boot sequence, so it is never dropped. "display_ack" after the Blueprint settings
+          // were received restarts the state replay after an unexpected display reset, so it is not dropped
+          // either. Every other step is a retry and stays rate-limited to keep a stalled boot from flooding
+          // Home Assistant.
+          const bool display_reset = (step == "display_ack" && system_flags.blueprint_ready);
+          // The display being ready asks for the full settings: "display_ack" from the boot page of a TFT up to
+          // v2026.11.16, or "setup" when ESPHome sets up the display, as a newer TFT starts on the screensaver and
+          // sends no "display_ack". Rate-limited after "start", "setup" waited for the next retry, up to a minute.
+          const bool display_ready_step = (step == "display_ack" || step == "setup");
+          // "reload" follows `settings_stale`, sent by a new automation after a reload or a Home Assistant start:
+          // the push of the automation it replaced, if any, was stopped with it, so nothing is sent in parallel.
+          const bool settings_changed_step = (step == "reload");
+          if (step != "start" && !display_ready_step && !settings_changed_step &&
               (uint32_t)(now - last_boot_event_fired) < ${BOOT_EVENT_REPEAT_INTERVAL_MS}) return;
+          // During boot, the display repeats "display_ack" until it is set up (it ignores display_ack=1 before
+          // that). Each one used to start a full push in parallel with the others (#636): once a full request
+          // reached Home Assistant, the repeats wait for the repeat interval. A display reset later in the boot
+          // still requests the settings again after that interval.
+          if (display_ready_step && !display_reset && last_full_request_fired != 0 &&
+              (uint32_t)(now - last_full_request_fired) < ${BOOT_EVENT_REPEAT_INTERVAL_MS}) {
+            ESP_LOGD("${TAG_BOOT}", "Display acknowledged again while booting, request skipped");
+            return;
+          }  // if repeated display_ack while booting
+          // A retry while the Blueprint is still sending settings would start a second full push in
+          // parallel with the one in progress, slowing Home Assistant down and both pushes with it (#636).
+          if (step != "start" && !display_ready_step && !settings_changed_step &&
+              !blueprint_settings_quiet(${BOOT_SETTINGS_QUIET_MS})) {
+            ESP_LOGD("${TAG_BOOT}", "Blueprint settings still arriving, request skipped");
+            return;
+          }  // if settings still arriving
+          // Before this panel's slot at boot, a full request waits for it (boot_settings_slot)
+          if (step != "start" and id(boot_settings_slot_pending)) {
+            ESP_LOGD("${TAG_BOOT}", "Blueprint settings requested in this panel's slot");
+            id(boot_settings_slot_deferred) = true;
+            return;
+          }  // if (before the slot)
+          const bool api_connected = api_server->is_connected_with_state_subscription();
           ESP_LOGD("${TAG_BOOT}", "Request blueprint settings");
           fire_ha_event("boot", {{"step", step.c_str()}});
           last_boot_event_fired = now;
+          if (step != "start") {
+            if (api_connected) {
+              last_full_request_fired = now;  // Only a request that reached Home Assistant holds the repeats back
+              full_request_lost = false;
+              blueprint_settings_requested->execute();
+            } else if (step != "display_ack" or disp1->is_setup()) {
+              // Until the display is set up, ESPHome drops display_ack=1 and the display sends display_ack again
+              full_request_lost = true;
+            }
+          } else if (full_request_lost and api_connected and disp1->is_setup() and id(boot_settings_slot_pending)) {
+            id(boot_settings_slot_deferred) = true;  // Sent in this panel's slot
+            full_request_lost = false;
+          } else if (full_request_lost and api_connected and disp1->is_setup()) {
+            // Send the lost full request now instead of waiting for the next retry.
+            // A display that is not set up yet sends display_ack again by itself.
+            ESP_LOGD("${TAG_BOOT}", "Request blueprint settings again, the full request was lost before the API connected");
+            fire_ha_event("boot", {{"step", "display_ack"}});
+            last_full_request_fired = now;
+            full_request_lost = false;
+            blueprint_settings_requested->execute();
+          }
+
+  # A full request reached Home Assistant: the settings are pending until their end (`settings_end`)
+  - id: blueprint_settings_requested
+    mode: single
+    then:
+      - lambda: |-
+          blueprint_settings_state = BlueprintSettingsState::PENDING;
+          if (blueprint_settings_requests < UINT8_MAX) blueprint_settings_requests++;
+          ESP_LOGD("${TAG_BOOT}", "Blueprint settings requested (request %" PRIu8 ")", blueprint_settings_requests);
+          blueprint_settings_timeout->execute();
+
+  # Waits for the end of the requested settings (`settings_end`). Without it, the settings are requested again,
+  # after a delay that doubles on each new request, until BOOT_SETTINGS_MAX_REQUESTS requests were sent, so a
+  # Blueprint that cannot complete them (e.g. a version mismatch) is not asked forever (#664).
+  - id: blueprint_settings_timeout
+    mode: restart
+    then:
+      - delay: !lambda |-
+          // The first request waits the base delay, each new one twice as long as the one before, up to 8 times
+          const uint8_t shift = (blueprint_settings_requests > 1) ? std::min<uint8_t>(blueprint_settings_requests - 1, 3) : 0;
+          return static_cast<uint32_t>(${BOOT_SETTINGS_RETRY_DELAY_MS}) << shift;
+      # A push still in progress on a slow Home Assistant is not a missing end (#636): no new request, nor giving up,
+      # while settings keep arriving
+      - wait_until:
+          condition:
+            - lambda: |-
+                return blueprint_settings_state != BlueprintSettingsState::PENDING or
+                       blueprint_settings_quiet(${BOOT_SETTINGS_QUIET_MS});
+      - lambda: |-
+          if (blueprint_settings_state != BlueprintSettingsState::PENDING) return;
+          if (blueprint_settings_requests >= ${BOOT_SETTINGS_MAX_REQUESTS}) {
+            blueprint_settings_state = BlueprintSettingsState::FAILED;
+            ESP_LOGW("${TAG_BOOT}", "Blueprint settings incomplete after %" PRIu8 " requests, using what was received. "
+                                    "Check that the Blueprint and the firmware versions match.", blueprint_settings_requests);
+            return;
+          }  // if (no request left)
+          ESP_LOGW("${TAG_BOOT}", "Blueprint settings incomplete, requesting them again");
+          blueprint_settings_resend = false;  // This request sends them again anyway
+          blueprint_settings_state = BlueprintSettingsState::NEEDED;
+          boot_request_blueprint_settings->execute("timeout");
+
+  # Told by the Blueprint that the settings it sent are stale (`settings_stale`), after an automation reload or a
+  # Home Assistant start: requested after a random delay, so the panels do not all request at the same time.
+  - id: blueprint_settings_stale
+    mode: restart
+    then:
+      - lambda: |-
+          ESP_LOGI("${TAG_BOOT}", "Blueprint settings changed, requesting them");
+          blueprint_settings_timeout->stop();
+          blueprint_settings_state = BlueprintSettingsState::NEEDED;
+          blueprint_settings_requests = 0;
+          blueprint_settings_resend = false;  // This request sends them again anyway
+      # Each panel in its own slot, so the panels of an installation don't all request at once (random while
+      # the number of panels is unknown, and no wait for a single panel)
+      - delay: !lambda return panel_slot_wait_ms(0, ${BOOT_SETTINGS_STALE_MAX_DELAY_MS});
+      - lambda: |-
+          boot_request_blueprint_settings->execute("reload");
+
+  - id: !extend action_component_val
+    then:
+      - lambda: |-
+          if (page != "mem") return;
+          if (component == "settings_stale") {
+            blueprint_settings_stale->execute();
+            return;
+          }  // if (settings_stale)
+          if (component == "settings_end") {
+            // The end of a full send. Only for a request still waiting for it (or given up): when the settings are
+            // needed again (e.g. stale settings), it is the end of an older send, which does not hold the new ones.
+            if (blueprint_settings_state != BlueprintSettingsState::PENDING and
+                blueprint_settings_state != BlueprintSettingsState::FAILED) {
+              ESP_LOGD("${TAG_BOOT}", "End of an older Blueprint settings send, ignored");
+              return;
+            }  // if (no request waiting for it)
+            // Since #858, the Blueprint sends the number of panels and this panel's position: count << 8 | index.
+            // An older Blueprint sends 1: both are unknown again. Kept for the next boot, written only on a change.
+            const uint16_t slot = (val >= 256) ? static_cast<uint16_t>(std::min<int32_t>(val, 0xFFFF)) : 0;
+            blueprint_panel_count = static_cast<uint8_t>(slot >> 8);
+            blueprint_panel_index = static_cast<uint8_t>(slot & 0xFF);
+            if (id(panel_slot_saved) != slot) id(panel_slot_saved) = slot;
+            if (slot != 0) {
+              ESP_LOGD("${TAG_BOOT}", "Panel %" PRIu8 " of %" PRIu8, blueprint_panel_index + 1, blueprint_panel_count);
+            }  // if (number of panels known)
+            blueprint_settings_timeout->stop();
+            if (blueprint_settings_resend) {
+              // The display restarted, or Home Assistant disconnected, during this send, so part of it was missed
+              ESP_LOGI("${TAG_BOOT}", "Blueprint settings received, requesting them again after an interruption");
+              blueprint_settings_resend = false;
+              blueprint_settings_state = BlueprintSettingsState::NEEDED;
+              blueprint_settings_requests = 0;
+              boot_request_blueprint_settings->execute("display_ack");
+              return;
+            }  // if (blueprint_settings_resend)
+            blueprint_settings_state = BlueprintSettingsState::COMPLETE;
+            ESP_LOGI("${TAG_BOOT}", "Blueprint settings complete (request %" PRIu8 ")", blueprint_settings_requests);
+            blueprint_settings_requests = 0;
+            // The boot may have stopped waiting for the Blueprint already: update its state here as well,
+            // and the Wi-Fi icon, which turns red without it
+            if (is_blueprint_fully_ready()) refresh_wifi_icon->execute(false);
+            return;
+          }  // if (settings_end)
 
   - id: boot_wrap_up
     mode: restart
@@ -171,17 +400,50 @@ script:
           boot->stop();
           boot_critical_components->stop();
           boot_early_routines->stop();
-          boot_log->stop();
           boot_nextion->stop();
           boot_preparation->stop();
           boot_request_blueprint_settings->stop();
           boot_wrap_up->stop();
+          blueprint_settings_stale->stop();
+          blueprint_settings_timeout->stop();
+          boot_settings_slot->stop();
 
   - id: !extend watchdog_round
     then:
       - lambda: |-
-          if (system_flags.boot_completed) return;
+          // The wait for this panel's slot at boot is the only code that sends a request deferred to it. It is stopped by
+          // stop_all (an OTA or a TFT upload): start it again once that is over, if the panel did not restart.
+          if (id(boot_settings_slot_pending) and !boot_settings_slot->is_running() and !system_flags.ota_in_progress and
+              !system_flags.tft_upload_active) {
+            boot_settings_slot->execute();
+          }  // if (the wait for the slot was stopped)
+          if (system_flags.boot_completed) {
+            // The boot completed without the Blueprint (#516), or a request did not reach Home Assistant: ask for
+            // the settings as soon as Home Assistant is connected. Not while a request after stale settings waits
+            // for its random delay. The request is rate-limited by `boot_request_blueprint_settings`.
+            if (blueprint_settings_state == BlueprintSettingsState::NEEDED and !blueprint_settings_stale->is_running() and
+                api_server->is_connected_with_state_subscription()) {
+              boot_request_blueprint_settings->execute("timeout");
+            }  // if the Blueprint settings are still needed
+            return;
+          }  // if (system_flags.boot_completed)
           if (boot->is_running()) return;
           boot_request_blueprint_settings->execute("timeout");
           boot->execute();
+
+ota:
+  # An OTA stops every script (stop_all), including the wait for the end of the settings and the wait for this
+  # panel's slot at boot. A failed or aborted OTA does not reboot the panel: wait for the end of a request in progress
+  # again, so it is requested again if needed, and for the slot again, as only that wait sends a deferred request.
+  - id: !extend ota_std
+    on_abort:
+      then:
+        - lambda: |-
+            if (blueprint_settings_state == BlueprintSettingsState::PENDING) blueprint_settings_timeout->execute();
+            if (id(boot_settings_slot_pending)) boot_settings_slot->execute();
+    on_error:
+      then:
+        - lambda: |-
+            if (blueprint_settings_state == BlueprintSettingsState::PENDING) blueprint_settings_timeout->execute();
+            if (id(boot_settings_slot_pending)) boot_settings_slot->execute();
 ...
